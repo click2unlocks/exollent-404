@@ -5,21 +5,6 @@ const crypto = require("crypto");
 
 const router = express.Router();
 
-let paymentLib = null;
-let ordersMod = null;
-
-try {
-  paymentLib = require("../lib/payment");
-} catch (e) {
-  console.warn("[Webhook] ../lib/payment tidak dimuat:", e.message || e);
-}
-
-try {
-  ordersMod = require("./orders");
-} catch (e) {
-  console.warn("[Webhook] ./orders tidak dimuat:", e.message || e);
-}
-
 function getWebhookSecret() {
   return process.env.PAYQRIS_WEBHOOK_SECRET || process.env.WEBHOOK_SECRET || "";
 }
@@ -85,23 +70,7 @@ router.post("/payqris", async (req, res) => {
         : JSON.stringify(req.body || {});
 
     if (secret && signature) {
-      let valid = false;
-      if (paymentLib && typeof paymentLib.verifyWebhookSignature === "function") {
-        try {
-          valid = Boolean(
-            paymentLib.verifyWebhookSignature(
-              req.rawBodyBuffer || rawBodyStr,
-              signature,
-              secret
-            )
-          );
-        } catch {
-          valid = verifyHmacSha256(rawBodyStr, signature, secret);
-        }
-      } else {
-        valid = verifyHmacSha256(rawBodyStr, signature, secret);
-      }
-
+      const valid = verifyHmacSha256(rawBodyStr, signature, secret);
       if (!valid) {
         console.warn("[Webhook Auth] Signature tidak valid");
         return res.status(401).json({
@@ -166,28 +135,19 @@ router.post("/payqris", async (req, res) => {
       status
     );
 
-    if (isPaid) {
-      const fulfillFn =
-        ordersMod && typeof ordersMod.fulfillOrderAtomically === "function"
-          ? ordersMod.fulfillOrderAtomically
-          : null;
-
-      if (fulfillFn) {
-        await fulfillFn(orderId, paidAmount);
-      } else if (req.app && req.app.locals && req.app.locals.db) {
-        await req.app.locals.db
-          .collection("orders")
-          .doc(String(orderId))
-          .set(
-            {
-              status: "PAID",
-              paidAmount,
-              paidAt: new Date().toISOString(),
-              lastWebhookEvent: eventName,
-            },
-            { merge: true }
-          );
-      }
+    if (isPaid && req.app && req.app.locals && req.app.locals.db) {
+      await req.app.locals.db
+        .collection("orders")
+        .doc(String(orderId))
+        .set(
+          {
+            status: "PAID",
+            paidAmount,
+            paidAt: new Date().toISOString(),
+            lastWebhookEvent: eventName,
+          },
+          { merge: true }
+        );
     }
 
     return res.status(200).json({
