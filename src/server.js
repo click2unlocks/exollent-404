@@ -84,9 +84,7 @@ app.use((req, res, next) => {
   if (typeof req.body === "string" && req.body.trim()) {
     try {
       req.body = JSON.parse(req.body);
-    } catch {
-      // Biarkan string mentah jika bukan JSON valid
-    }
+    } catch {}
   }
   next();
 });
@@ -198,9 +196,7 @@ async function requireAdminAuth(req, res, next) {
         email: email || "admin@lentzxshop",
       };
       return next();
-    } catch (_err) {
-      // Lanjut ke penolakan di bawah jika bukan ID token valid
-    }
+    } catch (_err) {}
   }
 
   return res.status(401).json({
@@ -320,7 +316,6 @@ function extractMultipartFile(rawBuf, contentType) {
   return { error: "Field file tidak ditemukan" };
 }
 
-// Endpoint Admin Login & Session
 app.post("/api/admin/login", async (req, res) => {
   try {
     const email = String(req.body?.email || "").trim().toLowerCase();
@@ -552,9 +547,7 @@ app.post("/api/admin/upload", requireAdminAuth, async (req, res) => {
           folder,
           kind: folder === "deliveries" ? "delivery" : "thumbnail",
         });
-      } catch (_storageErr) {
-        // Fallback ke data URL jika Storage bucket belum aktif
-      }
+      } catch (_storageErr) {}
     }
 
     const dataUrl = `data:${mimeType};base64,${fileBuffer.toString("base64")}`;
@@ -567,6 +560,50 @@ app.post("/api/admin/upload", requireAdminAuth, async (req, res) => {
   } catch (err) {
     console.error("[Admin Upload Error]", err);
     return res.status(500).json({ ok: false, error: err.message || "Gagal memproses upload" });
+  }
+});
+
+app.get("/api/products", async (_req, res) => {
+  try {
+    if (!db) {
+      return res.status(200).json({ ok: true, products: [] });
+    }
+    const snap = await db.collection("products").get();
+    const products = [];
+    snap.forEach((doc) => {
+      const data = doc.data() || {};
+      if (data.active !== false) {
+        products.push({
+          id: doc.id,
+          name: data.name || "",
+          price: Number(data.price || 0),
+          category: data.category || "Digital",
+          stock: Number(data.stock || 0),
+          description: data.description || "",
+          imageUrl: data.imageUrl || "",
+          active: true,
+        });
+      }
+    });
+    return res.status(200).json({ ok: true, products });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get("/api/admin/products", requireAdminAuth, async (_req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({ ok: false, error: "Firebase Admin / Firestore belum siap" });
+    }
+    const snap = await db.collection("products").get();
+    const products = [];
+    snap.forEach((doc) => {
+      products.push({ id: doc.id, ...doc.data() });
+    });
+    return res.status(200).json({ ok: true, products });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
   }
 });
 
@@ -611,6 +648,36 @@ app.post("/api/admin/products", requireAdminAuth, async (req, res) => {
   } catch (err) {
     console.error("[Admin Add Product Error]", err);
     return res.status(500).json({ ok: false, error: err.message || "Gagal menyimpan produk" });
+  }
+});
+
+app.patch("/api/admin/products/:id", requireAdminAuth, async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({ ok: false, error: "Firebase Admin / Firestore belum siap" });
+    }
+    const { id } = req.params;
+    const { active } = req.body || {};
+    await db.collection("products").doc(id).update({
+      active: Boolean(active),
+      updatedAt: new Date().toISOString(),
+    });
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.delete("/api/admin/products/:id", requireAdminAuth, async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({ ok: false, error: "Firebase Admin / Firestore belum siap" });
+    }
+    const { id } = req.params;
+    await db.collection("products").doc(id).delete();
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
   }
 });
 
@@ -662,12 +729,26 @@ app.post("/api/admin/settings", requireAdminAuth, async (req, res) => {
 app.get("/api/store-settings", async (_req, res) => {
   try {
     if (!db) {
-      return res.status(200).json({ ok: true, settings: {} });
+      return res.status(200).json({
+        ok: true,
+        settings: {
+          storeName: "LENTZX WEB ORDER",
+          storeTagline: "AUTO DIGITAL STORE",
+          logoUrl: "",
+          adminContact: "",
+        },
+      });
     }
     const snap = await db.collection("settings").doc("store").get();
+    const d = snap.exists ? snap.data() || {} : {};
     return res.status(200).json({
       ok: true,
-      settings: snap.exists ? snap.data() || {} : {},
+      settings: {
+        storeName: d.storeName || "LENTZX WEB ORDER",
+        storeTagline: d.storeTagline || "AUTO DIGITAL STORE",
+        logoUrl: d.logoUrl || "",
+        adminContact: d.adminContact || "",
+      },
     });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
@@ -738,7 +819,6 @@ async function handleUpdateOrderStatus(req, res) {
 app.patch("/api/admin/orders/:id/status", requireAdminAuth, handleUpdateOrderStatus);
 app.post("/api/admin/orders/:id/status", requireAdminAuth, handleUpdateOrderStatus);
 
-// Endpoint Webhook PayQRIS langsung di server.js agar selalu terbundel di Vercel
 app.get("/api/webhook/payqris", (_req, res) => {
   return res.status(200).json({
     ok: true,
@@ -858,7 +938,6 @@ app.post("/api/webhook/payqris", async (req, res) => {
   }
 });
 
-// Endpoint Webhook Telegram langsung di server.js agar selalu terbundel di Vercel
 app.get("/api/telegram/webhook", (_req, res) => {
   return res.status(200).json({
     ok: true,
