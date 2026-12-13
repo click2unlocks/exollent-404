@@ -34,6 +34,47 @@ function authHeaders(extra = {}) {
   };
 }
 
+function fileToBase64Payload(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const base64 = result.includes(',') ? result.split(',')[1] : result;
+      resolve({
+        fileName: file.name || 'upload.bin',
+        mimeType: file.type || 'application/octet-stream',
+        base64,
+      });
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadFileToServer(file, { folder, kind }) {
+  const filePayload = await fileToBase64Payload(file);
+  const res = await fetch('/api/admin/upload', {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      ...filePayload,
+      folder,
+      kind,
+    }),
+  });
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(`Respon upload tidak valid (${res.status})`);
+  }
+  if (!res.ok || !data.ok || !data.url) {
+    throw new Error(data.error || 'Gagal mengupload file');
+  }
+  return data.url;
+}
+
 async function fetchAdminSummary() {
   if (!idToken) return { ok: false, error: 'Sesi admin belum ada.' };
   try {
@@ -305,28 +346,37 @@ async function init() {
     }
 
     try {
-      let imageUrl = document.getElementById('prodImageUrl').value.trim();
-      const fileInput = document.getElementById('prodImageFile');
+      let imageUrl = document.getElementById('prodImageUrl')?.value.trim() || '';
+      const imageFileInput = document.getElementById('prodImageFile');
 
-      if (fileInput?.files && fileInput.files[0]) {
-        const fd = new FormData();
-        fd.append('file', fileInput.files[0]);
-        const upRes = await fetch('/api/admin/upload', {
-          method: 'POST',
-          headers: authHeaders(),
-          body: fd,
+      if (imageFileInput?.files && imageFileInput.files[0]) {
+        const imgFile = imageFileInput.files[0];
+        if (imgFile.size > 4 * 1024 * 1024) {
+          throw new Error('Ukuran gambar thumbnail maksimal 4MB');
+        }
+        imageUrl = await uploadFileToServer(imgFile, {
+          folder: 'products',
+          kind: 'thumbnail',
         });
-        const upText = await upRes.text();
-        let upData = {};
-        try {
-          upData = JSON.parse(upText);
-        } catch {
-          throw new Error(`Respon upload tidak valid (${upRes.status})`);
+      }
+
+      const deliveryInput = document.getElementById('prodDelivery');
+      let deliveryContent = deliveryInput?.value.trim() || '';
+      const deliveryFileInput = document.getElementById('prodDeliveryFile');
+
+      if (deliveryFileInput?.files && deliveryFileInput.files[0]) {
+        const delFile = deliveryFileInput.files[0];
+        if (delFile.size > 4 * 1024 * 1024) {
+          throw new Error('Ukuran file konten otomatis maksimal 4MB');
         }
-        if (!upRes.ok || !upData.ok) {
-          throw new Error(upData.error || 'Gagal upload gambar');
+        const uploadedUrl = await uploadFileToServer(delFile, {
+          folder: 'deliveries',
+          kind: 'delivery',
+        });
+        deliveryContent = uploadedUrl;
+        if (deliveryInput) {
+          deliveryInput.value = uploadedUrl;
         }
-        imageUrl = upData.url;
       }
 
       const payload = {
@@ -335,7 +385,7 @@ async function init() {
         category: document.getElementById('prodCategory').value.trim() || 'Digital',
         stock: Number(document.getElementById('prodStock').value || 0),
         description: document.getElementById('prodDesc').value.trim(),
-        deliveryContent: document.getElementById('prodDelivery').value.trim(),
+        deliveryContent,
         imageUrl,
       };
 
