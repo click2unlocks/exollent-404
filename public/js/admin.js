@@ -9,148 +9,162 @@ function setLoginError(msg) {
 }
 
 async function fetchAdminSummary() {
-  if (!idToken) return;
+  if (!idToken) return { ok: false, error: 'Token sesi tidak ditemukan.' };
   try {
     const res = await fetch('/api/admin/summary', {
       headers: { Authorization: `Bearer ${idToken}` },
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
-      console.warn('[Admin Summary]', data.error || res.status);
-      return;
+      const msg = data.error || `Akses ditolak (${res.status})`;
+      console.warn('[Admin Summary]', msg);
+      return { ok: false, error: msg };
     }
 
-    const s = data.summary;
+    const s = data.summary || {};
     document.getElementById('admVisitors').textContent = Number(s.totalVisitors || 0).toLocaleString('id-ID');
     document.getElementById('admProducts').textContent = Number(s.totalProducts || 0).toLocaleString('id-ID');
     document.getElementById('admTx').textContent = Number(s.totalTransactions || 0).toLocaleString('id-ID');
     document.getElementById('admPending').textContent = Number(s.pendingOrders || 0).toLocaleString('id-ID');
     document.getElementById('admCompleted').textContent = Number(s.completedOrders || 0).toLocaleString('id-ID');
     document.getElementById('admRevenue').textContent = formatRupiah(s.totalRevenue || 0);
+    return { ok: true };
   } catch (err) {
     console.error('[Fetch Summary Error]', err);
+    return { ok: false, error: err.message || 'Gagal menghubungi server admin.' };
   }
 }
 
 function bindProductsListener() {
   if (!ctx?.db || !ctx?.fs) return;
-  const q = ctx.fs.query(ctx.fs.collection(ctx.db, 'products'), ctx.fs.orderBy('createdAt', 'desc'));
-  ctx.fs.onSnapshot(
-    q,
-    (snap) => {
-      const tbody = document.getElementById('adminProductsBody');
-      const rows = [];
-      snap.forEach((docSnap) => {
-        const p = docSnap.data();
-        rows.push(`
-          <tr>
-            <td><strong>${p.name}</strong><br><small style="color:var(--text-muted)">${docSnap.id}</small></td>
-            <td>${p.category || '-'}</td>
-            <td>${formatRupiah(p.price)}</td>
-            <td>${p.stock ?? 0}</td>
-            <td>${p.active === false ? 'Nonaktif' : 'Aktif'}</td>
-            <td style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;" data-toggle="${docSnap.id}" data-active="${p.active !== false}">
-                ${p.active === false ? 'Aktifkan' : 'Nonaktifkan'}
-              </button>
-              <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;border-color:var(--danger);color:var(--danger);" data-del="${docSnap.id}">
-                Hapus
-              </button>
-            </td>
-          </tr>
-        `);
-      });
-      tbody.innerHTML = rows.join('') || '<tr><td colspan="6">Belum ada produk.</td></tr>';
-
-      tbody.querySelectorAll('[data-toggle]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          try {
-            const isActive = btn.dataset.active === 'true';
-            await ctx.fs.updateDoc(ctx.fs.doc(ctx.db, 'products', btn.dataset.toggle), {
-              active: !isActive,
-              updatedAt: ctx.fs.serverTimestamp(),
-            });
-          } catch (err) {
-            alert('Gagal mengubah status produk: ' + err.message);
-          }
+  try {
+    const q = ctx.fs.query(ctx.fs.collection(ctx.db, 'products'), ctx.fs.orderBy('createdAt', 'desc'));
+    ctx.fs.onSnapshot(
+      q,
+      (snap) => {
+        const tbody = document.getElementById('adminProductsBody');
+        if (!tbody) return;
+        const rows = [];
+        snap.forEach((docSnap) => {
+          const p = docSnap.data();
+          rows.push(`
+            <tr>
+              <td><strong>${p.name}</strong><br><small style="color:var(--text-muted)">${docSnap.id}</small></td>
+              <td>${p.category || '-'}</td>
+              <td>${formatRupiah(p.price)}</td>
+              <td>${p.stock ?? 0}</td>
+              <td>${p.active === false ? 'Nonaktif' : 'Aktif'}</td>
+              <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;" data-toggle="${docSnap.id}" data-active="${p.active !== false}">
+                  ${p.active === false ? 'Aktifkan' : 'Nonaktifkan'}
+                </button>
+                <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;border-color:var(--danger);color:var(--danger);" data-del="${docSnap.id}">
+                  Hapus
+                </button>
+              </td>
+            </tr>
+          `);
         });
-      });
+        tbody.innerHTML = rows.join('') || '<tr><td colspan="6">Belum ada produk.</td></tr>';
 
-      tbody.querySelectorAll('[data-del]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          if (!confirm('Hapus produk ini permanen?')) return;
-          try {
-            await ctx.fs.deleteDoc(ctx.fs.doc(ctx.db, 'products', btn.dataset.del));
-            fetchAdminSummary();
-          } catch (err) {
-            alert('Gagal menghapus produk: ' + err.message);
-          }
+        tbody.querySelectorAll('[data-toggle]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              const isActive = btn.dataset.active === 'true';
+              await ctx.fs.updateDoc(ctx.fs.doc(ctx.db, 'products', btn.dataset.toggle), {
+                active: !isActive,
+                updatedAt: ctx.fs.serverTimestamp(),
+              });
+            } catch (err) {
+              alert('Gagal mengubah status produk: ' + err.message);
+            }
+          });
         });
-      });
-    },
-    (err) => {
-      console.error('[Products Snapshot Error]', err);
-    }
-  );
+
+        tbody.querySelectorAll('[data-del]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            if (!confirm('Hapus produk ini permanen?')) return;
+            try {
+              await ctx.fs.deleteDoc(ctx.fs.doc(ctx.db, 'products', btn.dataset.del));
+              fetchAdminSummary();
+            } catch (err) {
+              alert('Gagal menghapus produk: ' + err.message);
+            }
+          });
+        });
+      },
+      (err) => {
+        console.error('[Products Snapshot Error]', err);
+      }
+    );
+  } catch (err) {
+    console.error('[Bind Products Listener Error]', err);
+  }
 }
 
 function bindOrdersListener() {
   if (!ctx?.db || !ctx?.fs) return;
-  const q = ctx.fs.query(ctx.fs.collection(ctx.db, 'orders'), ctx.fs.orderBy('createdAt', 'desc'));
-  ctx.fs.onSnapshot(
-    q,
-    (snap) => {
-      const tbody = document.getElementById('adminOrdersBody');
-      const rows = [];
-      snap.forEach((docSnap) => {
-        const o = docSnap.data();
-        rows.push(`
-          <tr>
-            <td><code>${docSnap.id}</code><br><small style="color:var(--text-muted)">${o.customerName || '-'} (${o.customerContact || '-'})</small></td>
-            <td>${o.productName || '-'}</td>
-            <td>${formatRupiah(o.amount || 0)}</td>
-            <td><span class="status-pill status-${o.status}">${o.status || '-'}</span></td>
-            <td>
-              <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;" data-complete="${docSnap.id}">
-                Tandai Selesai
-              </button>
-            </td>
-          </tr>
-        `);
-      });
-      tbody.innerHTML = rows.join('') || '<tr><td colspan="5">Belum ada transaksi.</td></tr>';
-
-      tbody.querySelectorAll('[data-complete]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const delivery = prompt('Masukkan data/link produk untuk pembeli (opsional):') || '';
-          try {
-            const res = await fetch(`/api/admin/orders/${encodeURIComponent(btn.dataset.complete)}/status`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${idToken}`,
-              },
-              body: JSON.stringify({ status: 'COMPLETED', deliveryResult: delivery }),
-            });
-            const data = await res.json();
-            if (!res.ok || !data.ok) {
-              alert(data.error || 'Gagal memperbarui status order.');
-              return;
-            }
-            fetchAdminSummary();
-          } catch (err) {
-            alert('Error jaringan saat update order: ' + err.message);
-          }
+  try {
+    const q = ctx.fs.query(ctx.fs.collection(ctx.db, 'orders'), ctx.fs.orderBy('createdAt', 'desc'));
+    ctx.fs.onSnapshot(
+      q,
+      (snap) => {
+        const tbody = document.getElementById('adminOrdersBody');
+        if (!tbody) return;
+        const rows = [];
+        snap.forEach((docSnap) => {
+          const o = docSnap.data();
+          rows.push(`
+            <tr>
+              <td><code>${docSnap.id}</code><br><small style="color:var(--text-muted)">${o.customerName || '-'} (${o.customerContact || '-'})</small></td>
+              <td>${o.productName || '-'}</td>
+              <td>${formatRupiah(o.amount || 0)}</td>
+              <td><span class="status-pill status-${o.status}">${o.status || '-'}</span></td>
+              <td>
+                <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;" data-complete="${docSnap.id}">
+                  Tandai Selesai
+                </button>
+              </td>
+            </tr>
+          `);
         });
-      });
-    },
-    (err) => {
-      console.error('[Orders Snapshot Error]', err);
-    }
-  );
+        tbody.innerHTML = rows.join('') || '<tr><td colspan="5">Belum ada transaksi.</td></tr>';
+
+        tbody.querySelectorAll('[data-complete]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const delivery = prompt('Masukkan data/link produk untuk pembeli (opsional):') || '';
+            try {
+              const res = await fetch(`/api/admin/orders/${encodeURIComponent(btn.dataset.complete)}/status`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${idToken}`,
+                },
+                body: JSON.stringify({ status: 'COMPLETED', deliveryResult: delivery }),
+              });
+              const data = await res.json();
+              if (!res.ok || !data.ok) {
+                alert(data.error || 'Gagal memperbarui status order.');
+                return;
+              }
+              fetchAdminSummary();
+            } catch (err) {
+              alert('Error jaringan saat update order: ' + err.message);
+            }
+          });
+        });
+      },
+      (err) => {
+        console.error('[Orders Snapshot Error]', err);
+      }
+    );
+  } catch (err) {
+    console.error('[Bind Orders Listener Error]', err);
+  }
 }
 
 async function loadStoreSettings() {
+  if (!ctx?.db || !ctx?.fs) return;
   try {
     const snap = await ctx.fs.getDoc(ctx.fs.doc(ctx.db, 'settings', 'store'));
     if (!snap.exists()) return;
@@ -189,22 +203,22 @@ async function init() {
         return;
       }
 
-      const userSnap = await ctx.fs.getDoc(ctx.fs.doc(ctx.db, 'users', user.uid));
-      if (!userSnap.exists() || userSnap.data().role !== 'admin') {
+      idToken = await user.getIdToken(true);
+      const summaryCheck = await fetchAdminSummary();
+      if (!summaryCheck.ok) {
         idToken = '';
         loginPanel.style.display = 'block';
         dashPanel.style.display = 'none';
-        setLoginError('Akun ini tidak memiliki hak akses admin (role != admin).');
+        setLoginError(summaryCheck.error || 'Akun ini tidak memiliki hak akses admin.');
         await ctx.authFns.signOut(ctx.auth);
         return;
       }
 
-      idToken = await user.getIdToken(true);
       setLoginError('');
       loginPanel.style.display = 'none';
       dashPanel.style.display = 'block';
 
-      await Promise.all([fetchAdminSummary(), loadStoreSettings()]);
+      loadStoreSettings();
       if (!listenersBound) {
         listenersBound = true;
         bindProductsListener();
