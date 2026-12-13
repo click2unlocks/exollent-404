@@ -48,13 +48,24 @@ app.use(cors());
 
 app.use(
   express.json({
+    limit: "8mb",
     verify: (req, _res, buf) => {
       req.rawBody = buf.toString("utf8");
       req.rawBodyBuffer = buf;
     },
   })
 );
-app.use(express.urlencoded({ extended: true }));
+app.use(
+  express.urlencoded({
+    extended: true,
+    limit: "8mb",
+    verify: (req, _res, buf) => {
+      if (!req.rawBodyBuffer) {
+        req.rawBodyBuffer = buf;
+      }
+    },
+  })
+);
 
 app.use((req, res, next) => {
   if (typeof res.status !== "function") {
@@ -234,6 +245,69 @@ function verifyHmacSha256(rawBodyStr, signature, secret) {
   return false;
 }
 
+function extractMultipartFile(rawBuf, contentType) {
+  const boundaryMatch = String(contentType || "").match(/boundary=([^;]+)/i);
+  if (!boundaryMatch) {
+    return { error: "Boundary multipart tidak valid" };
+  }
+  const boundaryStr = boundaryMatch[1].trim().replace(/^"|"$/g, "");
+  const boundaryBuf = Buffer.from(`--${boundaryStr}`, "utf8");
+  const crlfDblBuf = Buffer.from("\r\n\r\n", "utf8");
+  const crlfBuf = Buffer.from("\r\n", "utf8");
+
+  let pos = rawBuf.indexOf(boundaryBuf);
+  while (pos !== -1) {
+    const partStart = pos + boundaryBuf.length;
+    const nextBoundary = rawBuf.indexOf(boundaryBuf, partStart);
+    if (nextBoundary === -1) break;
+
+    let partBuf = rawBuf.subarray(partStart, nextBoundary);
+    if (partBuf.length >= 2 && partBuf.subarray(0, 2).equals(crlfBuf)) {
+      partBuf = partBuf.subarray(2);
+    }
+    if (partBuf.length >= 2 && partBuf.subarray(partBuf.length - 2).equals(crlfBuf)) {
+      partBuf = partBuf.subarray(0, partBuf.length - 2);
+    }
+
+    const headerEnd = partBuf.indexOf(crlfDblBuf);
+    if (headerEnd !== -1) {
+      const headersStr = partBuf.subarray(0, headerEnd).toString("utf8");
+      if (headersStr.includes('name="file"')) {
+        const bodyBuf = partBuf.subarray(headerEnd + 4);
+        let mimeType = "application/octet-stream";
+        let ext = "bin";
+
+        const ctMatch = headersStr.match(/Content-Type:\s*([^\r\n]+)/i);
+        if (ctMatch) {
+          mimeType = ctMatch[1].trim();
+        }
+
+        const fnMatch = headersStr.match(/filename="([^"]+)"/i);
+        if (fnMatch && fnMatch[1].includes(".")) {
+          ext =
+            fnMatch[1]
+              .split(".")
+              .pop()
+              .toLowerCase()
+              .replace(/[^a-z0-9]/g, "") || "png";
+        } else if (mimeType.includes("jpeg") || mimeType.includes("jpg")) {
+          ext = "jpg";
+        } else if (mimeType.includes("png")) {
+          ext = "png";
+        } else if (mimeType.includes("webp")) {
+          ext = "webp";
+        }
+
+        return { buffer: bodyBuf, mimeType, ext };
+      }
+    }
+
+    pos = nextBoundary;
+  }
+
+  return { error: "Field file tidak ditemukan" };
+}
+
 // Endpoint Admin Login & Session
 app.post("/api/admin/login", async (req, res) => {
   try {
@@ -357,6 +431,164 @@ app.get("/api/admin/summary", requireAdminAuth, async (_req, res) => {
       ok: false,
       error: err.message || "Gagal memuat ringkasan admin",
     });
+  }
+});
+
+app.post("/api/admin/upload", requireAdminAuth, async (req, res) => {
+  try {
+    const contentType = String(req.headers["content-type"] || "");
+    let fileBuffer = null;
+    let mimeType = "application/octet-stream";
+    let ext = "bin";
+
+    if (req.body && typeof req.body === "object" && typeof req.body.base64 === "string") {
+      const rawBase64 = req.body.base64.replace(/^data:[^;]+;base64,/, "").trim();
+      fileBuffer = Buffer.from(rawBase64, "base64");
+      mimeType = String(req.body.mimeType || "image/png").trim();
+      const fileName = String(req.body.fileName || "").trim();
+      if (fileName.includes(".")) {
+        ext = fileName.split(".").pop().toLowerCase().replace(/[^a-z0-9]/g, "") || "png";
+      } else if (mimeType.includes("jpeg") || mimeType.includes("jpg")) {
+        ext = "jpg";
+      } else if (mimeType.includes("webp")) {
+        ext = "webp";
+      } else {
+        ext = "png";
+      }
+    } else if (contentType.includes("multipart/form-data")) {
+      const rawBuf = req.rawBodyBuffer;
+      if (!rawBuf || !Buffer.isBuffer(rawBuf) || rawBuf.length === 0) {
+        return res.status(400).json({ ok: false, error: "File upload kosong" });
+      }
+      const parsed = extractMultipartFile(rawBuf, contentType);
+      if (parsed.error) {
+        return res.status(400).json({ ok: false, error: parsed.error });
+      }
+      fileBuffer = parsed.buffer;
+      mimeType = parsed.mimeType;
+      ext = parsed.ext;
+    } else {
+      return res.status(400).json({ ok: false, error: "Format upload tidak didukung" });
+    }
+
+    if (!fileBuffer || fileBuffer.length === 0) {
+      return res.status(400).json({ ok: false, error: "Data file kosong" });
+    }
+
+    if (fileBuffer.length > 4 * 1024 * 1024) {
+      return res.status(400).json({ ok: false, error: "Ukuran file maksimal 4MB" });
+    }
+
+    if (admin && typeof admin.storage === "function" && process.env.FIREBASE_STORAGE_BUCKET) {
+      try {
+        const bucketObj = admin.storage().bucket(process.env.FIREBASE_STORAGE_BUCKET);
+        const filePath = `products/${Date.now()}-${crypto.randomBytes(4).toString("hex")}.${ext}`;
+        const fileRef = bucketObj.file(filePath);
+        await fileRef.save(fileBuffer, {
+          metadata: { contentType: mimeType },
+          public: true,
+        });
+        const publicUrl = `https://storage.googleapis.com/${bucketObj.name}/${filePath}`;
+        return res.status(200).json({ ok: true, url: publicUrl });
+      } catch (_storageErr) {
+        // Fallback ke data URL jika Storage bucket belum aktif
+      }
+    }
+
+    const dataUrl = `data:${mimeType};base64,${fileBuffer.toString("base64")}`;
+    return res.status(200).json({ ok: true, url: dataUrl });
+  } catch (err) {
+    console.error("[Admin Upload Error]", err);
+    return res.status(500).json({ ok: false, error: err.message || "Gagal memproses upload" });
+  }
+});
+
+app.post("/api/admin/products", requireAdminAuth, async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({ ok: false, error: "Firebase Admin / Firestore belum siap" });
+    }
+
+    const name = String(req.body?.name || "").trim();
+    const price = Number(req.body?.price || 0);
+    const category = String(req.body?.category || "").trim() || "Digital";
+    const stock = Number(req.body?.stock ?? 0);
+    const description = String(req.body?.description || "").trim();
+    const deliveryContent = String(req.body?.deliveryContent || "").trim();
+    const imageUrl = String(req.body?.imageUrl || "").trim();
+
+    if (!name) {
+      return res.status(400).json({ ok: false, error: "Nama produk wajib diisi" });
+    }
+
+    const nowIso = new Date().toISOString();
+    const docRef = await db.collection("products").add({
+      name,
+      price,
+      category,
+      stock,
+      description,
+      deliveryContent,
+      imageUrl,
+      active: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      createdBy: req.adminSession?.email || "admin",
+    });
+
+    return res.status(200).json({
+      ok: true,
+      id: docRef.id,
+      product: { id: docRef.id, name, price, category, stock, imageUrl, active: true },
+    });
+  } catch (err) {
+    console.error("[Admin Add Product Error]", err);
+    return res.status(500).json({ ok: false, error: err.message || "Gagal menyimpan produk" });
+  }
+});
+
+app.get("/api/admin/settings", requireAdminAuth, async (_req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({ ok: false, error: "Firebase Admin / Firestore belum siap" });
+    }
+    const snap = await db.collection("settings").doc("store").get();
+    return res.status(200).json({
+      ok: true,
+      settings: snap.exists ? snap.data() || {} : {},
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message || "Gagal memuat pengaturan" });
+  }
+});
+
+app.post("/api/admin/settings", requireAdminAuth, async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({ ok: false, error: "Firebase Admin / Firestore belum siap" });
+    }
+
+    const storeName = String(req.body?.storeName || "").trim();
+    const logoUrl = String(req.body?.logoUrl || "").trim();
+    const storeTagline = String(req.body?.storeTagline || "").trim();
+    const adminContact = String(req.body?.adminContact || "").trim();
+
+    await db.collection("settings").doc("store").set(
+      {
+        storeName,
+        logoUrl,
+        storeTagline,
+        adminContact,
+        updatedAt: new Date().toISOString(),
+        updatedBy: req.adminSession?.email || "admin",
+      },
+      { merge: true }
+    );
+
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error("[Admin Save Settings Error]", err);
+    return res.status(500).json({ ok: false, error: err.message || "Gagal menyimpan pengaturan" });
   }
 });
 
