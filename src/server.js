@@ -29,6 +29,21 @@ try {
   });
 }
 
+let handleTelegramUpdate = null;
+let sendTelegramMessage = null;
+
+try {
+  const tgLib = require("./lib/telegram");
+  handleTelegramUpdate = tgLib.handleTelegramUpdate;
+  sendTelegramMessage = tgLib.sendTelegramMessage;
+} catch (err) {
+  console.error("[Telegram Lib Load Error]", err.message || err);
+  app.locals.mountErrors.push({
+    target: "./lib/telegram",
+    error: err.message || String(err),
+  });
+}
+
 app.use(cors());
 
 app.use(
@@ -222,6 +237,45 @@ app.post("/api/webhook/payqris", async (req, res) => {
       ok: false,
       error: err.message || "Internal webhook error",
     });
+  }
+});
+
+// Endpoint Webhook Telegram langsung di server.js agar selalu terbundel di Vercel
+app.get("/api/telegram/webhook", (_req, res) => {
+  return res.status(200).json({
+    ok: true,
+    service: "Telegram Bot Webhook Receiver",
+    endpoint: "/api/telegram/webhook",
+    handlerLoaded: typeof handleTelegramUpdate === "function",
+    tokenConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN),
+    adminIdConfigured: Boolean(process.env.TELEGRAM_ADMIN_ID),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.post("/api/telegram/webhook", async (req, res) => {
+  try {
+    if (typeof handleTelegramUpdate !== "function") {
+      return res.status(500).json({
+        ok: false,
+        error: "handleTelegramUpdate belum termuat",
+        mountErrors: app.locals.mountErrors,
+      });
+    }
+    await handleTelegramUpdate(req.body);
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    console.error("[Telegram Webhook Error]", err);
+    try {
+      const chatId =
+        req.body?.message?.chat?.id ||
+        req.body?.edited_message?.chat?.id ||
+        process.env.TELEGRAM_ADMIN_ID;
+      if (chatId && typeof sendTelegramMessage === "function") {
+        await sendTelegramMessage(String(chatId), `⚠️ Error bot: ${err.message || err}`);
+      }
+    } catch (_e) {}
+    return res.status(200).json({ ok: true });
   }
 });
 
