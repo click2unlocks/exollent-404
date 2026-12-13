@@ -34,17 +34,102 @@ async function syncCheckoutStoreSettings() {
   } catch (_e) {}
 }
 
+async function cancelOrder(id) {
+  const feedback = document.getElementById('statusFeedback');
+  const btnCancel = document.getElementById('btnCancelOrder');
+  if (!confirm('Yakin ingin membatalkan pesanan ini?')) return;
+
+  if (btnCancel) {
+    btnCancel.disabled = true;
+    btnCancel.textContent = 'Membatalkan...';
+  }
+  if (feedback) {
+    feedback.textContent = 'Memproses pembatalan pesanan...';
+  }
+
+  try {
+    const res = await fetch(`/api/orders/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Gagal membatalkan pesanan');
+    }
+    clearInterval(pollTimer);
+    await loadExistingOrder(id);
+  } catch (err) {
+    if (feedback) {
+      feedback.textContent = err.message || 'Gagal membatalkan pesanan.';
+    }
+    if (btnCancel) {
+      btnCancel.disabled = false;
+      btnCancel.textContent = 'Batalkan Pesanan';
+    }
+  }
+}
+
 function renderOrderInvoice(order) {
   const container = document.getElementById('checkoutContainer');
   if (!container) return;
 
-  const isDone = order.status === 'PAID' || order.status === 'COMPLETED';
+  const statusUpper = String(order.status || 'PENDING').toUpperCase();
+  const isDone = statusUpper === 'PAID' || statusUpper === 'COMPLETED';
+  const isCancelled = statusUpper === 'CANCELLED';
+
+  if (isDone || isCancelled) {
+    clearInterval(pollTimer);
+  }
+
+  const fallbackQrPayload = JSON.stringify({
+    invoice: order.id,
+    product: order.productName,
+    amount: order.payableAmount || order.amount,
+  });
 
   const qrContent = order.qrisUrl
     ? `<img src="${escapeText(order.qrisUrl)}" alt="QRIS Pembayaran" />`
     : order.qrisString
     ? `<img src="https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(order.qrisString)}" alt="QRIS Pembayaran" />`
-    : `<p style="color:#111;font-size:0.85rem;">Gunakan tombol bayar atau cek status pembayaran.</p>`;
+    : `<img src="https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(fallbackQrPayload)}" alt="QRIS Pembayaran" />`;
+
+  let actionSectionHtml = '';
+  if (isDone) {
+    actionSectionHtml = `
+      <div class="panel" style="background:rgba(16,185,129,0.12);border-color:rgba(16,185,129,0.4);">
+        <h3 style="color:var(--success);margin-bottom:8px;">✅ Pembayaran Diterima (${escapeText(statusUpper)})</h3>
+        <p style="font-size:0.9rem;margin-bottom:10px;">Terima kasih! Pesanan kamu telah terverifikasi secara otomatis.</p>
+        ${
+          order.deliveryResult
+            ? `<div style="background:var(--bg-main);padding:12px;border-radius:12px;border:1px solid var(--border-neon);word-break:break-all;">
+                <strong style="display:block;font-size:0.8rem;color:var(--neon-blue);margin-bottom:4px;">DATA / AKSES PRODUK:</strong>
+                <span>${escapeText(order.deliveryResult)}</span>
+              </div>`
+            : `<p style="font-size:0.85rem;color:var(--text-muted);">Admin sedang menyiapkan pengiriman detail pesanan ke kontak kamu.</p>`
+        }
+      </div>
+    `;
+  } else if (isCancelled) {
+    actionSectionHtml = `
+      <div class="panel" style="background:rgba(239,68,68,0.12);border-color:rgba(239,68,68,0.4);">
+        <h3 style="color:var(--danger);margin-bottom:8px;">Pesanan Dibatalkan</h3>
+        <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:12px;">Invoice ini telah dibatalkan dan tidak akan diproses.</p>
+        <a href="/" class="btn-outline">Kembali ke Beranda</a>
+      </div>
+    `;
+  } else {
+    actionSectionHtml = `
+      <div style="text-align:center;margin:18px 0;">
+        <p style="font-size:0.88rem;color:var(--text-muted);">Scan QRIS di bawah ini untuk menyelesaikan pembayaran otomatis:</p>
+        <div class="qris-box">${qrContent}</div>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
+          <button id="btnCheckStatus" class="btn-neon" type="button">Cek Status Pembayaran</button>
+          <button id="btnCancelOrder" class="btn-outline" style="border-color:var(--danger);color:var(--danger);" type="button">Batalkan Pesanan</button>
+          <a href="/" class="btn-outline">Kembali ke Beranda</a>
+        </div>
+        <p id="statusFeedback" style="font-size:0.82rem;color:var(--text-muted);margin-top:10px;">Menunggu konfirmasi otomatis dari PayQris.id...</p>
+      </div>
+    `;
+  }
 
   container.innerHTML = `
     <div class="panel">
@@ -53,48 +138,19 @@ function renderOrderInvoice(order) {
           <span style="font-size:0.78rem;color:var(--text-muted);">KODE INVOICE</span>
           <h2 style="font-size:1.15rem;color:var(--neon-blue);">${escapeText(order.id)}</h2>
         </div>
-        <span class="status-pill status-${escapeText(order.status)}">${escapeText(order.status)}</span>
+        <span class="status-pill status-${escapeText(statusUpper)}">${escapeText(statusUpper)}</span>
       </div>
 
       <p style="margin-bottom:6px;"><strong>Produk:</strong> ${escapeText(order.productName)}</p>
       <p style="margin-bottom:6px;"><strong>Pembeli:</strong> ${escapeText(order.customerName)} (${escapeText(order.customerContact)})</p>
       <p style="margin-bottom:14px;"><strong>Nominal Pembayaran:</strong> <span style="color:var(--neon-blue);font-weight:800;">${formatRupiah(order.payableAmount || order.amount)}</span></p>
 
-      ${
-        isDone
-          ? `
-        <div class="panel" style="background:rgba(16,185,129,0.12);border-color:rgba(16,185,129,0.4);">
-          <h3 style="color:var(--success);margin-bottom:8px;">✅ Pembayaran Diterima (${escapeText(order.status)})</h3>
-          <p style="font-size:0.9rem;margin-bottom:10px;">Terima kasih! Pesanan kamu telah terverifikasi secara otomatis.</p>
-          ${
-            order.deliveryResult
-              ? `<div style="background:var(--bg-main);padding:12px;border-radius:12px;border:1px solid var(--border-neon);word-break:break-all;">
-                  <strong style="display:block;font-size:0.8rem;color:var(--neon-blue);margin-bottom:4px;">DATA / AKSES PRODUK:</strong>
-                  <span>${escapeText(order.deliveryResult)}</span>
-                </div>`
-              : `<p style="font-size:0.85rem;color:var(--text-muted);">Admin sedang menyiapkan pengiriman detail pesanan ke kontak kamu.</p>`
-          }
-        </div>
-      `
-          : `
-        <div style="text-align:center;margin:18px 0;">
-          <p style="font-size:0.88rem;color:var(--text-muted);">Scan QRIS di bawah ini untuk menyelesaikan pembayaran otomatis:</p>
-          <div class="qris-box">${qrContent}</div>
-          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
-            <button id="btnCheckStatus" class="btn-neon" type="button">Cek Status Pembayaran</button>
-            <a href="/" class="btn-outline">Kembali ke Beranda</a>
-          </div>
-          <p id="statusFeedback" style="font-size:0.82rem;color:var(--text-muted);margin-top:10px;">Menunggu konfirmasi otomatis dari PayQris.id...</p>
-        </div>
-      `
-      }
+      ${actionSectionHtml}
     </div>
   `;
 
-  const btnCheck = document.getElementById('btnCheckStatus');
-  if (btnCheck) {
-    btnCheck.addEventListener('click', () => verifyPayment(order.id));
-  }
+  document.getElementById('btnCheckStatus')?.addEventListener('click', () => verifyPayment(order.id));
+  document.getElementById('btnCancelOrder')?.addEventListener('click', () => cancelOrder(order.id));
 }
 
 async function verifyPayment(id) {
@@ -103,7 +159,7 @@ async function verifyPayment(id) {
   try {
     const res = await fetch(`/api/orders/${encodeURIComponent(id)}/verify`, { method: 'POST' });
     const data = await res.json().catch(() => ({}));
-    if (data.status === 'PAID' || data.status === 'COMPLETED') {
+    if (data.status === 'PAID' || data.status === 'COMPLETED' || data.status === 'CANCELLED') {
       clearInterval(pollTimer);
       await loadExistingOrder(id);
     } else if (feedback) {
@@ -127,7 +183,7 @@ async function loadExistingOrder(id) {
     }
     renderOrderInvoice(data.order);
 
-    if (data.order.status === 'PENDING') {
+    if (String(data.order.status || '').toUpperCase() === 'PENDING') {
       clearInterval(pollTimer);
       pollTimer = setInterval(() => verifyPayment(id), 8000);
     }
@@ -212,7 +268,7 @@ async function loadProductCheckout(_ctx, user, prodId) {
       const nextUrl = `/checkout.html?orderId=${encodeURIComponent(data.order.id)}`;
       window.history.replaceState({}, '', nextUrl);
       renderOrderInvoice(data.order);
-      if (data.order.status === 'PENDING') {
+      if (String(data.order.status || '').toUpperCase() === 'PENDING') {
         clearInterval(pollTimer);
         pollTimer = setInterval(() => verifyPayment(data.order.id), 8000);
       }
