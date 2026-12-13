@@ -56,31 +56,40 @@
         <h3 style="margin-bottom:14px;">Tambah Produk Digital</h3>
         <form id="addProductForm">
           <div class="form-group">
-            <label>Nama Produk *</label>
+            <label for="prodName">Nama Produk *</label>
             <input id="prodName" class="input" type="text" required />
           </div>
           <div class="form-group">
-            <label>Harga (Rp) *</label>
+            <label for="prodPrice">Harga (Rp) *</label>
             <input id="prodPrice" class="input" type="number" required />
           </div>
           <div class="form-group">
-            <label>Kategori *</label>
+            <label for="prodCategory">Kategori *</label>
             <input id="prodCategory" class="input" type="text" placeholder="Contoh: Panel, Script, Akun" required />
           </div>
           <div class="form-group">
-            <label>Stok *</label>
+            <label for="prodStock">Stok *</label>
             <input id="prodStock" class="input" type="number" value="10" required />
           </div>
           <div class="form-group">
-            <label>Deskripsi Produk *</label>
+            <label for="prodDesc">Deskripsi Produk *</label>
             <textarea id="prodDesc" class="textarea" rows="3" required></textarea>
           </div>
           <div class="form-group">
-            <label>Konten Otomatis Setelah Bayar (Link File / Data Akun - Opsional)</label>
-            <input id="prodDelivery" class="input" type="text" placeholder="Otomatis muncul ke pembeli setelah status PAID" />
+            <label for="prodDelivery">Konten Otomatis Setelah Bayar (Link File / Data Akun - Opsional)</label>
+            <input id="prodDelivery" class="input" type="text" placeholder="Otomatis muncul ke pembeli setelah status PAID" style="margin-bottom:8px;" />
+            <input
+              id="prodDeliveryFile"
+              class="input"
+              type="file"
+              accept=".apk,.zip,.rar,.7z,.pdf,.txt,.json,.csv,application/vnd.android.package-archive,application/zip"
+            />
+            <small style="display:block;margin-top:4px;color:var(--text-muted);">
+              Bisa isi link/teks manual atau upload file (.apk, .zip, .rar, .7z, .pdf, .txt, .json, .csv, maks. 4MB). Jika file dipilih, hasil upload akan otomatis mengisi konten otomatis.
+            </small>
           </div>
           <div class="form-group">
-            <label>URL Thumbnail atau Upload Gambar</label>
+            <label for="prodImageUrl">URL Thumbnail atau Upload Gambar</label>
             <input id="prodImageUrl" class="input" type="url" placeholder="https://..." style="margin-bottom:8px;" />
             <input id="prodImageFile" class="input" type="file" accept="image/*" />
           </div>
@@ -129,19 +138,19 @@
         <h3 style="margin-bottom:14px;">Pengaturan Toko</h3>
         <form id="settingsForm">
           <div class="form-group">
-            <label>Nama Toko</label>
+            <label for="setStoreName">Nama Toko</label>
             <input id="setStoreName" class="input" type="text" placeholder="LENTZX WEB ORDER" />
           </div>
           <div class="form-group">
-            <label>URL Logo Toko</label>
+            <label for="setLogoUrl">URL Logo Toko</label>
             <input id="setLogoUrl" class="input" type="url" placeholder="https://..." />
           </div>
           <div class="form-group">
-            <label>Deskripsi / Tagline Website</label>
+            <label for="setTagline">Deskripsi / Tagline Website</label>
             <input id="setTagline" class="input" type="text" />
           </div>
           <div class="form-group">
-            <label>Kontak Admin (Telegram / WhatsApp)</label>
+            <label for="setAdminContact">Kontak Admin (Telegram / WhatsApp)</label>
             <input id="setAdminContact" class="input" type="text" />
           </div>
           <button class="btn-neon" type="submit">Simpan Pengaturan</button>
