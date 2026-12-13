@@ -290,6 +290,18 @@ function extractMultipartFile(rawBuf, contentType) {
               .pop()
               .toLowerCase()
               .replace(/[^a-z0-9]/g, "") || "png";
+        } else if (mimeType.includes("android.package-archive")) {
+          ext = "apk";
+        } else if (mimeType.includes("zip")) {
+          ext = "zip";
+        } else if (mimeType.includes("pdf")) {
+          ext = "pdf";
+        } else if (mimeType.includes("plain")) {
+          ext = "txt";
+        } else if (mimeType.includes("json")) {
+          ext = "json";
+        } else if (mimeType.includes("csv")) {
+          ext = "csv";
         } else if (mimeType.includes("jpeg") || mimeType.includes("jpg")) {
           ext = "jpg";
         } else if (mimeType.includes("png")) {
@@ -437,6 +449,27 @@ app.get("/api/admin/summary", requireAdminAuth, async (_req, res) => {
 app.post("/api/admin/upload", requireAdminAuth, async (req, res) => {
   try {
     const contentType = String(req.headers["content-type"] || "");
+    const rawFolder = String(req.body?.folder || "").trim().toLowerCase();
+    const rawKind = String(req.body?.kind || "").trim().toLowerCase();
+    const folder =
+      rawFolder === "deliveries" || rawKind === "delivery" ? "deliveries" : "products";
+
+    const allowedExts = [
+      "jpg",
+      "jpeg",
+      "png",
+      "webp",
+      "gif",
+      "apk",
+      "zip",
+      "rar",
+      "7z",
+      "pdf",
+      "txt",
+      "json",
+      "csv",
+    ];
+
     let fileBuffer = null;
     let mimeType = "application/octet-stream";
     let ext = "bin";
@@ -444,15 +477,28 @@ app.post("/api/admin/upload", requireAdminAuth, async (req, res) => {
     if (req.body && typeof req.body === "object" && typeof req.body.base64 === "string") {
       const rawBase64 = req.body.base64.replace(/^data:[^;]+;base64,/, "").trim();
       fileBuffer = Buffer.from(rawBase64, "base64");
-      mimeType = String(req.body.mimeType || "image/png").trim();
+      mimeType = String(req.body.mimeType || "application/octet-stream").trim();
       const fileName = String(req.body.fileName || "").trim();
+
       if (fileName.includes(".")) {
-        ext = fileName.split(".").pop().toLowerCase().replace(/[^a-z0-9]/g, "") || "png";
+        ext = fileName.split(".").pop().toLowerCase().replace(/[^a-z0-9]/g, "") || "bin";
+      } else if (mimeType.includes("android.package-archive")) {
+        ext = "apk";
+      } else if (mimeType.includes("zip")) {
+        ext = "zip";
+      } else if (mimeType.includes("pdf")) {
+        ext = "pdf";
+      } else if (mimeType.includes("plain")) {
+        ext = "txt";
+      } else if (mimeType.includes("json")) {
+        ext = "json";
+      } else if (mimeType.includes("csv")) {
+        ext = "csv";
       } else if (mimeType.includes("jpeg") || mimeType.includes("jpg")) {
         ext = "jpg";
       } else if (mimeType.includes("webp")) {
         ext = "webp";
-      } else {
+      } else if (mimeType.includes("png")) {
         ext = "png";
       }
     } else if (contentType.includes("multipart/form-data")) {
@@ -479,24 +525,45 @@ app.post("/api/admin/upload", requireAdminAuth, async (req, res) => {
       return res.status(400).json({ ok: false, error: "Ukuran file maksimal 4MB" });
     }
 
+    if (!allowedExts.includes(ext)) {
+      return res.status(400).json({
+        ok: false,
+        error: `Ekstensi .${ext} tidak diizinkan`,
+      });
+    }
+
+    if (ext === "apk" && mimeType === "application/octet-stream") {
+      mimeType = "application/vnd.android.package-archive";
+    }
+
     if (admin && typeof admin.storage === "function" && process.env.FIREBASE_STORAGE_BUCKET) {
       try {
         const bucketObj = admin.storage().bucket(process.env.FIREBASE_STORAGE_BUCKET);
-        const filePath = `products/${Date.now()}-${crypto.randomBytes(4).toString("hex")}.${ext}`;
+        const filePath = `${folder}/${Date.now()}-${crypto.randomBytes(4).toString("hex")}.${ext}`;
         const fileRef = bucketObj.file(filePath);
         await fileRef.save(fileBuffer, {
           metadata: { contentType: mimeType },
           public: true,
         });
         const publicUrl = `https://storage.googleapis.com/${bucketObj.name}/${filePath}`;
-        return res.status(200).json({ ok: true, url: publicUrl });
+        return res.status(200).json({
+          ok: true,
+          url: publicUrl,
+          folder,
+          kind: folder === "deliveries" ? "delivery" : "thumbnail",
+        });
       } catch (_storageErr) {
         // Fallback ke data URL jika Storage bucket belum aktif
       }
     }
 
     const dataUrl = `data:${mimeType};base64,${fileBuffer.toString("base64")}`;
-    return res.status(200).json({ ok: true, url: dataUrl });
+    return res.status(200).json({
+      ok: true,
+      url: dataUrl,
+      folder,
+      kind: folder === "deliveries" ? "delivery" : "thumbnail",
+    });
   } catch (err) {
     console.error("[Admin Upload Error]", err);
     return res.status(500).json({ ok: false, error: err.message || "Gagal memproses upload" });
@@ -589,6 +656,21 @@ app.post("/api/admin/settings", requireAdminAuth, async (req, res) => {
   } catch (err) {
     console.error("[Admin Save Settings Error]", err);
     return res.status(500).json({ ok: false, error: err.message || "Gagal menyimpan pengaturan" });
+  }
+});
+
+app.get("/api/store-settings", async (_req, res) => {
+  try {
+    if (!db) {
+      return res.status(200).json({ ok: true, settings: {} });
+    }
+    const snap = await db.collection("settings").doc("store").get();
+    return res.status(200).json({
+      ok: true,
+      settings: snap.exists ? snap.data() || {} : {},
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
   }
 });
 
