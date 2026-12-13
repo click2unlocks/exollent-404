@@ -35,7 +35,6 @@ app.use(
 );
 app.use(express.urlencoded({ extended: true }));
 
-// Helper kompatibilitas gaya handler serverless
 app.use((req, res, next) => {
   if (typeof res.status !== "function") {
     res.status = function (code) {
@@ -54,7 +53,7 @@ app.use((req, res, next) => {
     try {
       req.body = JSON.parse(req.body);
     } catch {
-      // Biarkan string mentah bila bukan JSON
+      // Biarkan string mentah bila bukan JSON valid
     }
   }
   next();
@@ -126,7 +125,7 @@ app.post("/api/visitors/hit", async (_req, res) => {
 function mountOptionalRoute(mountPath, modulePath, exportKey) {
   try {
     const mod = require(modulePath);
-    const target = exportKey ? mod[exportKey] : mod;
+    const target = exportKey ? mod[exportKey] || mod : mod;
     if (target) {
       app.use(mountPath, target);
     }
@@ -162,18 +161,7 @@ app.use((err, _req, res, _next) => {
 
 if (require.main === module) {
   app.listen(PORT, () => {
-    console.log("===============================================");
-    console.log("  LENTZX WEB ORDER & PayQRIS Webhook Server");
-    console.log(`  Port: http://localhost:${PORT}`);
-    console.log(`  Endpoint Webhook: http://localhost:${PORT}/api/webhook/payqris`);
-    console.log(
-      `  WEBHOOK_SECRET: ${
-        process.env.PAYQRIS_WEBHOOK_SECRET || process.env.WEBHOOK_SECRET
-          ? "Terpasang (OK)"
-          : "BELUM DIATUR (!)"
-      }`
-    );
-    console.log("===============================================");
+    console.log(`Server LENTZX WEB ORDER berjalan di http://localhost:${PORT}`);
   });
 }
 
