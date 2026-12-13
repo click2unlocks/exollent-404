@@ -1,24 +1,41 @@
 import { initFirebaseClient, formatRupiah } from './firebase-client.js';
 
+const SESSION_KEY = 'lentzx_admin_token';
+
 let ctx = null;
-let idToken = '';
+let idToken = sessionStorage.getItem(SESSION_KEY) || '';
+let listenersBound = false;
 
 function setLoginError(msg) {
   const errEl = document.getElementById('loginErr');
   if (errEl) errEl.textContent = msg || '';
 }
 
+function showLogin(errMsg = '') {
+  const loginPanel = document.getElementById('loginPanel');
+  const dashPanel = document.getElementById('dashboardPanel');
+  if (loginPanel) loginPanel.style.display = 'block';
+  if (dashPanel) dashPanel.style.display = 'none';
+  setLoginError(errMsg);
+}
+
+function showDashboard() {
+  const loginPanel = document.getElementById('loginPanel');
+  const dashPanel = document.getElementById('dashboardPanel');
+  if (loginPanel) loginPanel.style.display = 'none';
+  if (dashPanel) dashPanel.style.display = 'block';
+  setLoginError('');
+}
+
 async function fetchAdminSummary() {
-  if (!idToken) return { ok: false, error: 'Token sesi tidak ditemukan.' };
+  if (!idToken) return { ok: false, error: 'Sesi admin belum ada.' };
   try {
     const res = await fetch('/api/admin/summary', {
       headers: { Authorization: `Bearer ${idToken}` },
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
-      const msg = data.error || `Akses ditolak (${res.status})`;
-      console.warn('[Admin Summary]', msg);
-      return { ok: false, error: msg };
+      return { ok: false, error: data.error || `Akses ditolak (${res.status})` };
     }
 
     const s = data.summary || {};
@@ -30,7 +47,6 @@ async function fetchAdminSummary() {
     document.getElementById('admRevenue').textContent = formatRupiah(s.totalRevenue || 0);
     return { ok: true };
   } catch (err) {
-    console.error('[Fetch Summary Error]', err);
     return { ok: false, error: err.message || 'Gagal menghubungi server admin.' };
   }
 }
@@ -94,11 +110,11 @@ function bindProductsListener() {
         });
       },
       (err) => {
-        console.error('[Products Snapshot Error]', err);
+        console.warn('[Products Snapshot Warning]', err.message || err);
       }
     );
   } catch (err) {
-    console.error('[Bind Products Listener Error]', err);
+    console.warn('[Bind Products Warning]', err.message || err);
   }
 }
 
@@ -155,11 +171,11 @@ function bindOrdersListener() {
         });
       },
       (err) => {
-        console.error('[Orders Snapshot Error]', err);
+        console.warn('[Orders Snapshot Warning]', err.message || err);
       }
     );
   } catch (err) {
-    console.error('[Bind Orders Listener Error]', err);
+    console.warn('[Bind Orders Warning]', err.message || err);
   }
 }
 
@@ -174,65 +190,46 @@ async function loadStoreSettings() {
     document.getElementById('setTagline').value = d.storeTagline || '';
     document.getElementById('setAdminContact').value = d.adminContact || '';
   } catch (err) {
-    console.error('[Load Settings Error]', err);
+    console.warn('[Load Settings Warning]', err.message || err);
   }
 }
 
-let listenersBound = false;
+async function enterDashboard() {
+  const check = await fetchAdminSummary();
+  if (!check.ok) {
+    idToken = '';
+    sessionStorage.removeItem(SESSION_KEY);
+    showLogin(check.error);
+    return false;
+  }
+
+  showDashboard();
+  loadStoreSettings();
+  if (!listenersBound) {
+    listenersBound = true;
+    bindProductsListener();
+    bindOrdersListener();
+  }
+  return true;
+}
 
 async function init() {
-  const loginPanel = document.getElementById('loginPanel');
-  const dashPanel = document.getElementById('dashboardPanel');
   const loginForm = document.getElementById('adminLoginForm');
   const submitBtn = loginForm?.querySelector('button[type="submit"]');
 
   try {
     ctx = await initFirebaseClient();
   } catch (err) {
-    console.error('[Init Firebase Client Error]', err);
-    setLoginError('Gagal memuat konfigurasi Firebase: ' + (err.message || err));
-    return;
+    console.warn('[Init Firebase Client Warning]', err.message || err);
   }
 
-  ctx.authFns.onAuthStateChanged(ctx.auth, async (user) => {
-    try {
-      if (!user || user.isAnonymous) {
-        idToken = '';
-        loginPanel.style.display = 'block';
-        dashPanel.style.display = 'none';
-        return;
-      }
+  if (idToken) {
+    await enterDashboard();
+  } else {
+    showLogin('');
+  }
 
-      idToken = await user.getIdToken(true);
-      const summaryCheck = await fetchAdminSummary();
-      if (!summaryCheck.ok) {
-        idToken = '';
-        loginPanel.style.display = 'block';
-        dashPanel.style.display = 'none';
-        setLoginError(summaryCheck.error || 'Akun ini tidak memiliki hak akses admin.');
-        await ctx.authFns.signOut(ctx.auth);
-        return;
-      }
-
-      setLoginError('');
-      loginPanel.style.display = 'none';
-      dashPanel.style.display = 'block';
-
-      loadStoreSettings();
-      if (!listenersBound) {
-        listenersBound = true;
-        bindProductsListener();
-        bindOrdersListener();
-      }
-    } catch (err) {
-      console.error('[Auth State Error]', err);
-      loginPanel.style.display = 'block';
-      dashPanel.style.display = 'none';
-      setLoginError('Gagal verifikasi sesi admin: ' + (err.message || err));
-    }
-  });
-
-  loginForm.addEventListener('submit', async (e) => {
+  loginForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     setLoginError('');
     const email = document.getElementById('admEmail').value.trim();
@@ -244,9 +241,22 @@ async function init() {
     }
 
     try {
-      await ctx.authFns.signInWithEmailAndPassword(ctx.auth, email, password);
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.token) {
+        showLogin(data.error || 'Login admin gagal.');
+        return;
+      }
+
+      idToken = data.token;
+      sessionStorage.setItem(SESSION_KEY, idToken);
+      await enterDashboard();
     } catch (err) {
-      setLoginError('Login gagal: ' + (err.message || err));
+      showLogin('Gagal menghubungi server: ' + (err.message || err));
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -255,12 +265,18 @@ async function init() {
     }
   });
 
-  document.getElementById('btnLogout').addEventListener('click', async () => {
+  document.getElementById('btnLogout')?.addEventListener('click', async () => {
     idToken = '';
-    await ctx.authFns.signOut(ctx.auth);
+    sessionStorage.removeItem(SESSION_KEY);
+    if (ctx?.auth && ctx?.authFns?.signOut) {
+      try {
+        await ctx.authFns.signOut(ctx.auth);
+      } catch (_e) {}
+    }
+    showLogin('');
   });
 
-  document.getElementById('addProductForm').addEventListener('submit', async (e) => {
+  document.getElementById('addProductForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const addBtn = e.target.querySelector('button[type="submit"]');
     if (addBtn) {
@@ -272,7 +288,7 @@ async function init() {
       let imageUrl = document.getElementById('prodImageUrl').value.trim();
       const fileInput = document.getElementById('prodImageFile');
 
-      if (fileInput.files && fileInput.files[0]) {
+      if (fileInput?.files && fileInput.files[0]) {
         const fd = new FormData();
         fd.append('file', fileInput.files[0]);
         const upRes = await fetch('/api/admin/upload', {
@@ -285,6 +301,10 @@ async function init() {
           throw new Error(upData.error || 'Gagal upload gambar');
         }
         imageUrl = upData.url;
+      }
+
+      if (!ctx?.db || !ctx?.fs) {
+        throw new Error('Koneksi Firestore client belum tersedia.');
       }
 
       await ctx.fs.addDoc(ctx.fs.collection(ctx.db, 'products'), {
@@ -313,9 +333,12 @@ async function init() {
     }
   });
 
-  document.getElementById('settingsForm').addEventListener('submit', async (e) => {
+  document.getElementById('settingsForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
+      if (!ctx?.db || !ctx?.fs) {
+        throw new Error('Koneksi Firestore client belum tersedia.');
+      }
       await ctx.fs.setDoc(
         ctx.fs.doc(ctx.db, 'settings', 'store'),
         {
