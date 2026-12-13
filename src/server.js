@@ -591,6 +591,228 @@ app.get("/api/products", async (_req, res) => {
   }
 });
 
+app.get("/api/products/:id", async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(404).json({ ok: false, error: "Produk tidak ditemukan" });
+    }
+    const id = String(req.params.id || "").trim();
+    const snap = await db.collection("products").doc(id).get();
+    if (!snap.exists) {
+      return res.status(404).json({ ok: false, error: "Produk tidak ditemukan" });
+    }
+    const data = snap.data() || {};
+    return res.status(200).json({
+      ok: true,
+      product: {
+        id: snap.id,
+        name: data.name || "",
+        price: Number(data.price || 0),
+        category: data.category || "Digital",
+        stock: Number(data.stock || 0),
+        description: data.description || "",
+        imageUrl: data.imageUrl || "",
+        active: data.active !== false,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/orders/create", async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({ ok: false, error: "Database belum siap" });
+    }
+
+    const productId = String(req.body?.productId || "").trim();
+    const userId = String(req.body?.userId || "guest").trim();
+    const customerName = String(req.body?.customerName || "").trim();
+    const customerContact = String(req.body?.customerContact || "").trim();
+    const customerNote = String(req.body?.customerNote || "").trim();
+
+    if (!productId || !customerName || !customerContact) {
+      return res.status(400).json({
+        ok: false,
+        error: "Nama pembeli dan kontak wajib diisi",
+      });
+    }
+
+    const prodSnap = await db.collection("products").doc(productId).get();
+    if (!prodSnap.exists) {
+      return res.status(404).json({ ok: false, error: "Produk tidak ditemukan" });
+    }
+
+    const prod = prodSnap.data() || {};
+    const amount = Number(prod.price || 0);
+    const nowIso = new Date().toISOString();
+
+    const orderRef = await db.collection("orders").add({
+      productId,
+      productName: prod.name || "Produk Digital",
+      userId,
+      customerName,
+      customerContact,
+      customerNote,
+      amount,
+      payableAmount: amount,
+      status: "PENDING",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    const orderObj = {
+      id: orderRef.id,
+      productId,
+      productName: prod.name || "Produk Digital",
+      customerName,
+      customerContact,
+      customerNote,
+      amount,
+      payableAmount: amount,
+      status: "PENDING",
+      qrisUrl: "",
+      qrisString: "",
+      deliveryResult: "",
+    };
+
+    return res.status(200).json({ ok: true, order: orderObj });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/orders", async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({ ok: false, error: "Database belum siap" });
+    }
+
+    const productId = String(req.body?.productId || "").trim();
+    const customerName = String(req.body?.customerName || "").trim();
+    const customerContact = String(req.body?.customerContact || "").trim();
+    const qty = Math.max(1, Number(req.body?.qty || 1));
+
+    if (!productId || !customerName || !customerContact) {
+      return res.status(400).json({
+        ok: false,
+        error: "Produk, nama pembeli, dan kontak wajib diisi",
+      });
+    }
+
+    const prodSnap = await db.collection("products").doc(productId).get();
+    if (!prodSnap.exists) {
+      return res.status(404).json({ ok: false, error: "Produk tidak ditemukan" });
+    }
+
+    const prod = prodSnap.data() || {};
+    const unitPrice = Number(prod.price || 0);
+    const amount = unitPrice * qty;
+    const nowIso = new Date().toISOString();
+
+    const orderRef = await db.collection("orders").add({
+      productId,
+      productName: prod.name || "Produk Digital",
+      unitPrice,
+      qty,
+      amount,
+      payableAmount: amount,
+      customerName,
+      customerContact,
+      status: "PENDING",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      orderId: orderRef.id,
+      order: {
+        id: orderRef.id,
+        productId,
+        productName: prod.name || "Produk Digital",
+        qty,
+        amount,
+        payableAmount: amount,
+        customerName,
+        customerContact,
+        status: "PENDING",
+        deliveryResult: "",
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/orders/:id/verify", async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({ ok: false, error: "Database belum siap" });
+    }
+    const id = String(req.params.id || "").trim();
+    const snap = await db.collection("orders").doc(id).get();
+    if (!snap.exists) {
+      return res.status(404).json({ ok: false, error: "Invoice tidak ditemukan" });
+    }
+    const d = snap.data() || {};
+    return res.status(200).json({
+      ok: true,
+      orderId: snap.id,
+      status: d.status || "PENDING",
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.get("/api/orders/:id", async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(404).json({ ok: false, error: "Transaksi tidak ditemukan" });
+    }
+    const id = String(req.params.id || "").trim();
+    const snap = await db.collection("orders").doc(id).get();
+    if (!snap.exists) {
+      return res.status(404).json({ ok: false, error: "Transaksi tidak ditemukan" });
+    }
+    const d = snap.data() || {};
+    const isPaid = ["PAID", "SUCCESS", "SETTLED", "COMPLETED", "LUNAS"].includes(
+      String(d.status || "").toUpperCase()
+    );
+
+    let deliveryResult = d.deliveryResult || "";
+    if (isPaid && !deliveryResult && d.productId) {
+      const pSnap = await db.collection("products").doc(String(d.productId)).get();
+      if (pSnap.exists) {
+        deliveryResult = pSnap.data()?.deliveryContent || "";
+      }
+    }
+
+    return res.status(200).json({
+      ok: true,
+      order: {
+        id: snap.id,
+        productId: d.productId || "",
+        productName: d.productName || "Produk Digital",
+        qty: Number(d.qty || 1),
+        amount: Number(d.amount || 0),
+        payableAmount: Number(d.payableAmount ?? d.amount ?? 0),
+        customerName: d.customerName || "",
+        customerContact: d.customerContact || "",
+        status: d.status || "PENDING",
+        qrisUrl: d.qrisUrl || "",
+        qrisString: d.qrisString || "",
+        deliveryResult: isPaid ? deliveryResult : "",
+        createdAt: d.createdAt || "",
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.get("/api/admin/products", requireAdminAuth, async (_req, res) => {
   try {
     if (!db) {
