@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Dashboard — LENTZX WEB ORDER</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="/" class="brand">
+        <div class="brand-logo">LZ</div>
+        <div>
+          <span class="brand-title">LENTZX ADMIN</span>
+          <span class="brand-sub">CONTROL PANEL</span>
+        </div>
+      </a>
+      <a href="/" class="btn-outline" style="padding:8px 14px;font-size:0.8rem;">Lihat Toko</a>
+    </div>
+  </header>
+
+  <main class="container" style="padding-top:24px;">
+    <section id="loginPanel" class="panel" style="max-width:440px;margin:24px auto;">
+      <h2 style="margin-bottom:14px;">Login Dashboard Admin</h2>
+      <form id="adminLoginForm">
+        <div class="form-group">
+          <label for="admEmail">Email Admin</label>
+          <input id="admEmail" class="input" type="email" required />
+        </div>
+        <div class="form-group">
+          <label for="admPassword">Password</label>
+          <input id="admPassword" class="input" type="password" required />
+        </div>
+        <button class="btn-neon" type="submit" style="width:100%;">Masuk Dashboard</button>
+        <p id="loginErr" style="color:var(--danger);font-size:0.85rem;margin-top:10px;"></p>
+      </form>
+    </section>
+
+    <section id="dashboardPanel" style="display:none;">
+      <div class="section-head">
+        <h2 class="section-title">Ringkasan Toko</h2>
+        <button id="btnLogout" class="btn-outline" type="button">Keluar</button>
+      </div>
+
+      <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));">
+        <div class="stat-card"><div id="admVisitors" class="stat-value">0</div><div class="stat-label">Total Pengunjung</div></div>
+        <div class="stat-card"><div id="admProducts" class="stat-value">0</div><div class="stat-label">Total Produk</div></div>
+        <div class="stat-card"><div id="admTx" class="stat-value">0</div><div class="stat-label">Total Transaksi</div></div>
+        <div class="stat-card"><div id="admPending" class="stat-value">0</div><div class="stat-label">Order Pending</div></div>
+        <div class="stat-card"><div id="admCompleted" class="stat-value">0</div><div class="stat-label">Order Selesai</div></div>
+        <div class="stat-card"><div id="admRevenue" class="stat-value">Rp 0</div><div class="stat-label">Total Pendapatan</div></div>
+      </div>
+
+      <div class="panel">
+        <h3 style="margin-bottom:14px;">Tambah Produk Digital</h3>
+        <form id="addProductForm">
+          <div class="form-group">
+            <label>Nama Produk *</label>
+            <input id="prodName" class="input" type="text" required />
+          </div>
+          <div class="form-group">
+            <label>Harga (Rp) *</label>
+            <input id="prodPrice" class="input" type="number" required />
+          </div>
+          <div class="form-group">
+            <label>Kategori *</label>
+            <input id="prodCategory" class="input" type="text" placeholder="Contoh: Panel, Script, Akun" required />
+          </div>
+          <div class="form-group">
+            <label>Stok *</label>
+            <input id="prodStock" class="input" type="number" value="10" required />
+          </div>
+          <div class="form-group">
+            <label>Deskripsi Produk *</label>
+            <textarea id="prodDesc" class="textarea" rows="3" required></textarea>
+          </div>
+          <div class="form-group">
+            <label>Konten Otomatis Setelah Bayar (Link File / Data Akun - Opsional)</label>
+            <input id="prodDelivery" class="input" type="text" placeholder="Otomatis muncul ke pembeli setelah status PAID" />
+          </div>
+          <div class="form-group">
+            <label>URL Thumbnail atau Upload Gambar</label>
+            <input id="prodImageUrl" class="input" type="url" placeholder="https://..." style="margin-bottom:8px;" />
+            <input id="prodImageFile" class="input" type="file" accept="image/*" />
+          </div>
+          <button class="btn-neon" type="submit">Simpan Produk</button>
+        </form>
+      </div>
+
+      <div class="panel">
+        <h3 style="margin-bottom:12px;">Daftar Produk</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Produk</th>
+                <th>Kategori</th>
+                <th>Harga</th>
+                <th>Stok</th>
+                <th>Status</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="adminProductsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3 style="margin-bottom:12px;">Manajemen Order</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Order / Pembeli</th>
+                <th>Produk</th>
+                <th>Nominal</th>
+                <th>Status</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="adminOrdersBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3 style="margin-bottom:14px;">Pengaturan Toko</h3>
+        <form id="settingsForm">
+          <div class="form-group">
+            <label>Nama Toko</label>
+            <input id="setStoreName" class="input" type="text" placeholder="LENTZX WEB ORDER" />
+          </div>
+          <div class="form-group">
+            <label>URL Logo Toko</label>
+            <input id="setLogoUrl" class="input" type="url" placeholder="https://..." />
+          </div>
+          <div class="form-group">
+            <label>Deskripsi / Tagline Website</label>
+            <input id="setTagline" class="input" type="text" />
+          </div>
+          <div class="form-group">
+            <label>Kontak Admin (Telegram / WhatsApp)</label>
+            <input id="setAdminContact" class="input" type="text" />
+          </div>
+          <button class="btn-neon" type="submit">Simpan Pengaturan</button>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/js/admin.js"></script>
+</body>
+</html>

@@ -1,0 +1,196 @@
+import { initFirebaseClient, ensureUserSession, formatRupiah } from './firebase-client.js';
+
+const params = new URLSearchParams(window.location.search);
+const productId = params.get('productId');
+const orderId = params.get('orderId');
+
+let pollTimer = null;
+
+function renderOrderInvoice(order) {
+  const container = document.getElementById('checkoutContainer');
+  const isDone = order.status === 'PAID' || order.status === 'COMPLETED';
+
+  const qrContent = order.qrisUrl
+    ? `<img src="${order.qrisUrl}" alt="QRIS Pembayaran" />`
+    : order.qrisString
+    ? `<img src="https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(order.qrisString)}" alt="QRIS Pembayaran" />`
+    : `<p style="color:#111;font-size:0.85rem;">Gunakan tombol bayar atau cek status pembayaran.</p>`;
+
+  container.innerHTML = `
+    <div class="panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+        <div>
+          <span style="font-size:0.78rem;color:var(--text-muted);">KODE INVOICE</span>
+          <h2 style="font-size:1.15rem;color:var(--neon-blue);">${order.id}</h2>
+        </div>
+        <span class="status-pill status-${order.status}">${order.status}</span>
+      </div>
+
+      <p style="margin-bottom:6px;"><strong>Produk:</strong> ${order.productName}</p>
+      <p style="margin-bottom:6px;"><strong>Pembeli:</strong> ${order.customerName} (${order.customerContact})</p>
+      <p style="margin-bottom:14px;"><strong>Nominal Pembayaran:</strong> <span style="color:var(--neon-blue);font-weight:800;">${formatRupiah(order.payableAmount || order.amount)}</span></p>
+
+      ${
+        isDone
+          ? `
+        <div class="panel" style="background:rgba(16,185,129,0.12);border-color:rgba(16,185,129,0.4);">
+          <h3 style="color:var(--success);margin-bottom:8px;">✅ Pembayaran Diterima (${order.status})</h3>
+          <p style="font-size:0.9rem;margin-bottom:10px;">Terima kasih! Pesanan kamu telah terverifikasi secara otomatis.</p>
+          ${
+            order.deliveryResult
+              ? `<div style="background:var(--bg-main);padding:12px;border-radius:12px;border:1px solid var(--border-neon);word-break:break-all;">
+                  <strong style="display:block;font-size:0.8rem;color:var(--neon-blue);margin-bottom:4px;">DATA / AKSES PRODUK:</strong>
+                  <span>${order.deliveryResult}</span>
+                </div>`
+              : `<p style="font-size:0.85rem;color:var(--text-muted);">Admin sedang menyiapkan pengiriman detail pesanan ke kontak kamu.</p>`
+          }
+        </div>
+      `
+          : `
+        <div style="text-align:center;margin:18px 0;">
+          <p style="font-size:0.88rem;color:var(--text-muted);">Scan QRIS di bawah ini untuk menyelesaikan pembayaran otomatis:</p>
+          <div class="qris-box">${qrContent}</div>
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
+            <button id="btnCheckStatus" class="btn-neon" type="button">Cek Status Pembayaran</button>
+            <a href="/" class="btn-outline">Kembali ke Beranda</a>
+          </div>
+          <p id="statusFeedback" style="font-size:0.82rem;color:var(--text-muted);margin-top:10px;">Menunggu konfirmasi otomatis dari PayQris.id...</p>
+        </div>
+      `
+      }
+    </div>
+  `;
+
+  const btnCheck = document.getElementById('btnCheckStatus');
+  if (btnCheck) {
+    btnCheck.addEventListener('click', () => verifyPayment(order.id));
+  }
+}
+
+async function verifyPayment(id) {
+  const feedback = document.getElementById('statusFeedback');
+  if (feedback) feedback.textContent = 'Memeriksa status ke PayQris.id...';
+  try {
+    const res = await fetch(`/api/orders/${encodeURIComponent(id)}/verify`, { method: 'POST' });
+    const data = await res.json();
+    if (data.status === 'PAID' || data.status === 'COMPLETED') {
+      clearInterval(pollTimer);
+      await loadExistingOrder(id);
+    } else if (feedback) {
+      feedback.textContent = `Status saat ini: ${data.status || 'PENDING'}. Pemeriksaan otomatis tetap aktif.`;
+    }
+  } catch (_e) {
+    if (feedback) feedback.textContent = 'Gagal memeriksa status, mencoba lagi...';
+  }
+}
+
+async function loadExistingOrder(id) {
+  const res = await fetch(`/api/orders/${encodeURIComponent(id)}`);
+  const data = await res.json();
+  if (!data.ok) {
+    document.getElementById('checkoutContainer').innerHTML = `<div class="empty-state">${data.error || 'Invoice tidak ditemukan.'}</div>`;
+    return;
+  }
+  renderOrderInvoice(data.order);
+
+  if (data.order.status === 'PENDING') {
+    clearInterval(pollTimer);
+    pollTimer = setInterval(() => verifyPayment(id), 8000);
+  }
+}
+
+async function loadProductCheckout(ctx, user, prodId) {
+  const snap = await ctx.fs.getDoc(ctx.fs.doc(ctx.db, 'products', prodId));
+  const container = document.getElementById('checkoutContainer');
+  if (!snap.exists()) {
+    container.innerHTML = `<div class="empty-state">Produk tidak ditemukan.</div>`;
+    return;
+  }
+
+  const product = { id: snap.id, ...snap.data() };
+  container.innerHTML = `
+    <div class="panel">
+      <span class="product-cat" style="position:static;display:inline-block;margin-bottom:10px;">${product.category || 'Digital'}</span>
+      <h2 style="font-size:1.35rem;margin-bottom:8px;">${product.name}</h2>
+      <p style="color:var(--text-muted);font-size:0.92rem;line-height:1.55;margin-bottom:14px;">${product.description || ''}</p>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-radius:12px;background:var(--bg-navy);border:1px solid var(--border-neon);">
+        <span>Harga Produk</span>
+        <strong style="color:var(--neon-blue);font-size:1.2rem;">${formatRupiah(product.price)}</strong>
+      </div>
+    </div>
+
+    <form id="orderForm" class="panel">
+      <h3 style="margin-bottom:14px;">Data Pembelian</h3>
+      <div class="form-group">
+        <label for="customerName">Nama Pembeli *</label>
+        <input id="customerName" class="input" type="text" required placeholder="Masukkan nama kamu" />
+      </div>
+      <div class="form-group">
+        <label for="customerContact">Email / Nomor WhatsApp *</label>
+        <input id="customerContact" class="input" type="text" required placeholder="Contoh: 0812xxxx atau email@domain.com" />
+      </div>
+      <div class="form-group">
+        <label for="customerNote">Catatan / Data Akun Tujuan (Opsional)</label>
+        <textarea id="customerNote" class="textarea" rows="3" placeholder="Isi username/ID tujuan jika diperlukan produk"></textarea>
+      </div>
+      <button id="btnSubmitOrder" class="btn-neon" type="submit" style="width:100%;">Lanjutkan Pembayaran QRIS</button>
+      <p id="formError" style="color:var(--danger);font-size:0.85rem;margin-top:10px;"></p>
+    </form>
+  `;
+
+  document.getElementById('orderForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('btnSubmitOrder');
+    const errEl = document.getElementById('formError');
+    errEl.textContent = '';
+    btn.disabled = true;
+    btn.textContent = 'Membuat Invoice QRIS...';
+
+    try {
+      const res = await fetch('/api/orders/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: product.id,
+          userId: user ? user.uid : 'guest',
+          customerName: document.getElementById('customerName').value,
+          customerContact: document.getElementById('customerContact').value,
+          customerNote: document.getElementById('customerNote').value,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Gagal memproses pesanan.');
+      }
+
+      const nextUrl = `/checkout.html?orderId=${encodeURIComponent(data.order.id)}`;
+      window.history.replaceState({}, '', nextUrl);
+      renderOrderInvoice(data.order);
+      pollTimer = setInterval(() => verifyPayment(data.order.id), 8000);
+    } catch (err) {
+      errEl.textContent = err.message;
+      btn.disabled = false;
+      btn.textContent = 'Lanjutkan Pembayaran QRIS';
+    }
+  });
+}
+
+async function init() {
+  const ctx = await initFirebaseClient();
+  const user = await ensureUserSession();
+
+  if (orderId) {
+    await loadExistingOrder(orderId);
+  } else if (productId) {
+    await loadProductCheckout(ctx, user, productId);
+  } else {
+    document.getElementById('checkoutContainer').innerHTML = `
+      <div class="empty-state">
+        <p style="margin-bottom:14px;">Belum ada produk atau invoice yang dipilih.</p>
+        <a href="/#produk" class="btn-neon">Pilih Produk Sekarang</a>
+      </div>
+    `;
+  }
+}
+
+init();
