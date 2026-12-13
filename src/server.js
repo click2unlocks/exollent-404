@@ -84,6 +84,66 @@ function getWebhookSecret() {
   return process.env.PAYQRIS_WEBHOOK_SECRET || process.env.WEBHOOK_SECRET || "";
 }
 
+function getAdminSessionSecret() {
+  return (
+    process.env.ADMIN_SESSION_SECRET ||
+    process.env.PAYQRIS_WEBHOOK_SECRET ||
+    process.env.TELEGRAM_BOT_TOKEN ||
+    "lentzx-admin-secret"
+  );
+}
+
+function signAdminToken(payloadObj) {
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj)).toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getAdminSessionSecret())
+    .update(payloadB64)
+    .digest("base64url");
+  return `${payloadB64}.${sig}`;
+}
+
+function verifyAdminToken(token) {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payloadB64, sig] = parts;
+  const expectedSig = crypto
+    .createHmac("sha256", getAdminSessionSecret())
+    .update(payloadB64)
+    .digest("base64url");
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+
+  try {
+    const data = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    if (!data.exp || Date.now() > Number(data.exp)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function requireAdminAuth(req, res, next) {
+  const authHeader = req.headers.authorization || "";
+  const bearerToken = authHeader.startsWith("Bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  const token = bearerToken || String(req.headers["x-admin-token"] || "").trim();
+
+  const session = verifyAdminToken(token);
+  if (!session) {
+    return res.status(401).json({
+      ok: false,
+      error: "Sesi admin tidak valid atau sudah kedaluwarsa",
+    });
+  }
+  req.adminSession = session;
+  next();
+}
+
 function getSignatureHeader(req) {
   return (
     req.headers["x-signature"] ||
@@ -119,6 +179,137 @@ function verifyHmacSha256(rawBodyStr, signature, secret) {
   }
   return false;
 }
+
+// Endpoint Admin Login & Session
+app.post("/api/admin/login", async (req, res) => {
+  try {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const telegramId = String(req.body?.telegramId || "").trim();
+
+    const configuredPassword = String(process.env.ADMIN_PASSWORD || "");
+    const configuredEmail = String(process.env.ADMIN_EMAIL || "")
+      .trim()
+      .toLowerCase();
+    const configuredAdminTgId = String(process.env.TELEGRAM_ADMIN_ID || "").trim();
+
+    let authorized = false;
+
+    if (configuredPassword && password && password === configuredPassword) {
+      if (!configuredEmail || !email || email === configuredEmail) {
+        authorized = true;
+      }
+    }
+
+    if (!authorized && telegramId && configuredAdminTgId && telegramId === configuredAdminTgId) {
+      if (!configuredPassword || password === configuredPassword) {
+        authorized = true;
+      }
+    }
+
+    if (!authorized && db && email) {
+      const adminSnap = await db.collection("admins").doc(email).get();
+      if (adminSnap.exists) {
+        const docData = adminSnap.data() || {};
+        if (docData.active !== false && (!docData.password || docData.password === password)) {
+          authorized = true;
+        }
+      }
+    }
+
+    if (!authorized) {
+      return res.status(401).json({
+        ok: false,
+        error: "Email, password, atau kredensial admin tidak sesuai",
+      });
+    }
+
+    const token = signAdminToken({
+      role: "admin",
+      email: email || configuredEmail || "admin@lentzxshop",
+      telegramId: telegramId || configuredAdminTgId || "",
+      exp: Date.now() + 24 * 60 * 60 * 1000,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      token,
+      admin: {
+        email: email || configuredEmail || "admin@lentzxshop",
+        telegramId: telegramId || configuredAdminTgId || "",
+      },
+    });
+  } catch (err) {
+    console.error("[Admin Login Error]", err);
+    return res.status(500).json({
+      ok: false,
+      error: err.message || "Gagal memproses login admin",
+    });
+  }
+});
+
+app.get("/api/admin/session", requireAdminAuth, (req, res) => {
+  return res.status(200).json({
+    ok: true,
+    admin: req.adminSession,
+  });
+});
+
+app.get("/api/admin/orders", requireAdminAuth, async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({
+        ok: false,
+        error: "Firebase Admin / Firestore belum siap",
+      });
+    }
+    const limit = Math.min(Number(req.query.limit) || 50, 200);
+    const snap = await db.collection("orders").limit(limit).get();
+    const orders = [];
+    snap.forEach((doc) => {
+      orders.push({ id: doc.id, ...doc.data() });
+    });
+    return res.status(200).json({ ok: true, orders });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.patch("/api/admin/orders/:id/status", requireAdminAuth, async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({
+        ok: false,
+        error: "Firebase Admin / Firestore belum siap",
+      });
+    }
+    const orderId = String(req.params.id || "").trim();
+    const nextStatus = String(req.body?.status || "").trim().toUpperCase();
+    if (!orderId || !nextStatus) {
+      return res.status(400).json({
+        ok: false,
+        error: "orderId dan status wajib diisi",
+      });
+    }
+
+    await db.collection("orders").doc(orderId).set(
+      {
+        status: nextStatus,
+        updatedAt: new Date().toISOString(),
+        updatedBy: req.adminSession.email,
+      },
+      { merge: true }
+    );
+
+    return res.status(200).json({
+      ok: true,
+      orderId,
+      status: nextStatus,
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
 
 // Endpoint Webhook PayQRIS langsung di server.js agar selalu terbundel di Vercel
 app.get("/api/webhook/payqris", (_req, res) => {
@@ -341,28 +532,6 @@ app.post("/api/visitors/hit", async (_req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
-
-function mountOptionalRoute(mountPath, modulePath, exportKey) {
-  try {
-    const mod = require(modulePath);
-    const target = exportKey ? mod[exportKey] || mod : mod;
-    if (target) {
-      app.use(mountPath, target);
-    }
-  } catch (err) {
-    console.error(`[Route Mount Error] ${mountPath} (${modulePath}):`, err.message || err);
-    app.locals.mountErrors.push({
-      mountPath,
-      modulePath,
-      error: err.message || String(err),
-    });
-  }
-}
-
-mountOptionalRoute("/api/orders", "./routes/orders", "router");
-mountOptionalRoute("/api/webhook", "./routes/webhook");
-mountOptionalRoute("/api/telegram", "./routes/telegram");
-mountOptionalRoute("/api/admin", "./routes/admin");
 
 app.use(express.static(path.join(__dirname, "../public")));
 
