@@ -316,83 +316,161 @@ function extractMultipartFile(rawBuf, contentType) {
   return { error: "Field file tidak ditemukan" };
 }
 
+function getQrisExpiryMs() {
+  const mins = Number(process.env.QRIS_EXPIRY_MINUTES || 15);
+  const validMins = Number.isFinite(mins) && mins > 0 ? mins : 15;
+  return validMins * 60 * 1000;
+}
+
+function generateUniqueCode() {
+  return crypto.randomInt(10, 99);
+}
+
+async function syncExpiredOrderIfNeeded(orderRef, d) {
+  const currentStatus = String(d.status || "PENDING").toUpperCase();
+  if (currentStatus !== "PENDING") {
+    return { ...d, status: currentStatus };
+  }
+
+  const expiresAtMs = d.expiresAt
+    ? Date.parse(d.expiresAt)
+    : d.createdAt
+    ? Date.parse(d.createdAt) + getQrisExpiryMs()
+    : 0;
+
+  if (expiresAtMs && Date.now() > expiresAtMs) {
+    const nowIso = new Date().toISOString();
+    await orderRef.set(
+      {
+        status: "EXPIRED",
+        expiredAt: nowIso,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    return { ...d, status: "EXPIRED", expiredAt: nowIso };
+  }
+
+  return { ...d, status: currentStatus };
+}
+
 async function requestPayQrisInvoice({
   orderId,
   amount,
+  uniqueCode,
   customerName,
   customerContact,
   productName,
+  callbackUrl,
 }) {
   const apiKey = String(process.env.PAYQRIS_API_KEY || "").trim();
-  const baseUrl = String(process.env.PAYQRIS_API_URL || "https://payqris.id")
+  const baseUrl = String(process.env.PAYQRIS_API_URL || "https://payqris.id/api/v1")
     .trim()
     .replace(/\/+$/, "");
-  const fallbackQrisUrl = String(process.env.PAYQRIS_STATIC_QR_URL || "").trim();
-  const fallbackQrisString = String(process.env.PAYQRIS_STATIC_QRIS || "").trim();
+  const fallbackUnique = Number(uniqueCode || 0);
+  const fallbackPayable = Number(amount || 0) + fallbackUnique;
 
   if (!apiKey) {
     return {
-      qrisUrl: fallbackQrisUrl,
-      qrisString: fallbackQrisString,
+      qrisUrl: "",
+      qrisString: "",
       gatewayRef: "",
+      gatewayInvoiceId: "",
+      uniqueCode: fallbackUnique,
+      payAmount: fallbackPayable,
+      expiresAt: "",
+      gatewayError: "PAYQRIS_API_KEY belum diatur di environment variable",
     };
   }
 
-  const endpoints = [
-    `${baseUrl}/api/create-transaction`,
-    `${baseUrl}/api/payment/create`,
-    `${baseUrl}/api/qris/create`,
-  ];
+  try {
+    const resp = await fetch(`${baseUrl}/invoices`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": apiKey,
+        "Idempotency-Key": String(orderId),
+      },
+      body: JSON.stringify({
+        amount: Number(amount),
+        unique_code: fallbackUnique,
+        reference_id: String(orderId),
+        ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+        customer_name: customerName,
+        customer_contact: customerContact,
+        product_name: productName,
+      }),
+    });
 
-  for (const endpoint of endpoints) {
+    const raw = await resp.text();
+    let json = {};
     try {
-      const resp = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-          "x-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          reference_id: orderId,
-          order_id: orderId,
-          amount: Number(amount),
-          customer_name: customerName,
-          customer_contact: customerContact,
-          product_name: productName,
-        }),
-      });
+      json = JSON.parse(raw);
+    } catch {
+      return {
+        qrisUrl: "",
+        qrisString: "",
+        gatewayRef: "",
+        gatewayInvoiceId: "",
+        uniqueCode: fallbackUnique,
+        payAmount: fallbackPayable,
+        expiresAt: "",
+        gatewayError: `Respons PayQRIS bukan JSON valid (HTTP ${resp.status})`,
+      };
+    }
 
-      const raw = await resp.text();
-      let json = {};
-      try {
-        json = JSON.parse(raw);
-      } catch {
-        continue;
-      }
+    const d = json.data && typeof json.data === "object" ? json.data : json;
+    const qrisUrl = String(
+      d.qris_url || d.qr_url || d.qr_image_url || d.image_url || d.payment_url || ""
+    ).trim();
+    const qrisString = String(
+      d.qris_string || d.qr_string || d.qr_content || d.payload || ""
+    ).trim();
+    const gatewayInvoiceId = String(d.invoice_id || d.id || "").trim();
+    const gatewayRef = String(
+      d.reference_id || d.trx_id || d.transaction_id || gatewayInvoiceId || ""
+    ).trim();
+    const payAmount =
+      Number(d.pay_amount || d.total_amount || d.amount || fallbackPayable) || fallbackPayable;
+    const resolvedUnique =
+      Number(d.unique_code ?? Math.max(0, payAmount - Number(amount || 0))) || 0;
+    const expiresAt = String(d.expires_at || d.expired_at || "").trim();
 
-      const d = json.data && typeof json.data === "object" ? json.data : json;
-      const qrisUrl = String(
-        d.qris_url || d.qr_url || d.image_url || d.payment_url || fallbackQrisUrl
-      ).trim();
-      const qrisString = String(
-        d.qris_string || d.qr_string || d.qr_content || d.payload || fallbackQrisString
-      ).trim();
-      const gatewayRef = String(
-        d.trx_id || d.transaction_id || d.reference_id || d.id || ""
-      ).trim();
+    if (!resp.ok || json.success === false) {
+      return {
+        qrisUrl: "",
+        qrisString: "",
+        gatewayRef,
+        gatewayInvoiceId,
+        uniqueCode: fallbackUnique,
+        payAmount: fallbackPayable,
+        expiresAt: "",
+        gatewayError: json.message || json.error || `PayQRIS error (HTTP ${resp.status})`,
+      };
+    }
 
-      if (resp.ok && (qrisUrl || qrisString || gatewayRef)) {
-        return { qrisUrl, qrisString, gatewayRef };
-      }
-    } catch (_err) {}
+    return {
+      qrisUrl,
+      qrisString,
+      gatewayRef,
+      gatewayInvoiceId,
+      uniqueCode: resolvedUnique,
+      payAmount,
+      expiresAt,
+      gatewayError: "",
+    };
+  } catch (err) {
+    return {
+      qrisUrl: "",
+      qrisString: "",
+      gatewayRef: "",
+      gatewayInvoiceId: "",
+      uniqueCode: fallbackUnique,
+      payAmount: fallbackPayable,
+      expiresAt: "",
+      gatewayError: err.message || "Gagal menghubungi API PayQRIS",
+    };
   }
-
-  return {
-    qrisUrl: fallbackQrisUrl,
-    qrisString: fallbackQrisString,
-    gatewayRef: "",
-  };
 }
 
 app.post("/api/admin/login", async (req, res) => {
@@ -725,7 +803,14 @@ app.post("/api/orders/create", async (req, res) => {
 
     const prod = prodSnap.data() || {};
     const amount = Number(prod.price || 0);
-    const nowIso = new Date().toISOString();
+    const uniqueCode = generateUniqueCode();
+    const fallbackPayable = amount + uniqueCode;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const defaultExpiresAtIso = new Date(nowMs + getQrisExpiryMs()).toISOString();
+    const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+    const host = req.headers["x-forwarded-host"] || req.headers.host || "";
+    const callbackUrl = host ? `${proto}://${host}/api/webhook/payqris` : "";
 
     const orderRef = await db.collection("orders").add({
       productId,
@@ -735,11 +820,15 @@ app.post("/api/orders/create", async (req, res) => {
       customerContact,
       customerNote,
       amount,
-      payableAmount: amount,
+      uniqueCode,
+      payableAmount: fallbackPayable,
       status: "PENDING",
       qrisUrl: "",
       qrisString: "",
       gatewayRef: "",
+      gatewayInvoiceId: "",
+      gatewayError: "",
+      expiresAt: defaultExpiresAtIso,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
@@ -747,16 +836,27 @@ app.post("/api/orders/create", async (req, res) => {
     const qrData = await requestPayQrisInvoice({
       orderId: orderRef.id,
       amount,
+      uniqueCode,
       customerName,
       customerContact,
       productName: prod.name || "Produk Digital",
+      callbackUrl,
     });
+
+    const finalPayable = Number(qrData.payAmount || fallbackPayable) || fallbackPayable;
+    const finalUnique = Number(qrData.uniqueCode ?? uniqueCode) || 0;
+    const finalExpiresAt = qrData.expiresAt || defaultExpiresAtIso;
 
     await orderRef.set(
       {
+        uniqueCode: finalUnique,
+        payableAmount: finalPayable,
         qrisUrl: qrData.qrisUrl,
         qrisString: qrData.qrisString,
         gatewayRef: qrData.gatewayRef,
+        gatewayInvoiceId: qrData.gatewayInvoiceId,
+        gatewayError: qrData.gatewayError,
+        expiresAt: finalExpiresAt,
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
@@ -770,10 +870,15 @@ app.post("/api/orders/create", async (req, res) => {
       customerContact,
       customerNote,
       amount,
-      payableAmount: amount,
+      uniqueCode: finalUnique,
+      payableAmount: finalPayable,
       status: "PENDING",
       qrisUrl: qrData.qrisUrl,
       qrisString: qrData.qrisString,
+      gatewayRef: qrData.gatewayRef || orderRef.id,
+      gatewayInvoiceId: qrData.gatewayInvoiceId || orderRef.id,
+      gatewayError: qrData.gatewayError,
+      expiresAt: finalExpiresAt,
       deliveryResult: "",
     };
 
@@ -809,7 +914,14 @@ app.post("/api/orders", async (req, res) => {
     const prod = prodSnap.data() || {};
     const unitPrice = Number(prod.price || 0);
     const amount = unitPrice * qty;
-    const nowIso = new Date().toISOString();
+    const uniqueCode = generateUniqueCode();
+    const fallbackPayable = amount + uniqueCode;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const defaultExpiresAtIso = new Date(nowMs + getQrisExpiryMs()).toISOString();
+    const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+    const host = req.headers["x-forwarded-host"] || req.headers.host || "";
+    const callbackUrl = host ? `${proto}://${host}/api/webhook/payqris` : "";
 
     const orderRef = await db.collection("orders").add({
       productId,
@@ -817,13 +929,17 @@ app.post("/api/orders", async (req, res) => {
       unitPrice,
       qty,
       amount,
-      payableAmount: amount,
+      uniqueCode,
+      payableAmount: fallbackPayable,
       customerName,
       customerContact,
       status: "PENDING",
       qrisUrl: "",
       qrisString: "",
       gatewayRef: "",
+      gatewayInvoiceId: "",
+      gatewayError: "",
+      expiresAt: defaultExpiresAtIso,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
@@ -831,16 +947,27 @@ app.post("/api/orders", async (req, res) => {
     const qrData = await requestPayQrisInvoice({
       orderId: orderRef.id,
       amount,
+      uniqueCode,
       customerName,
       customerContact,
       productName: prod.name || "Produk Digital",
+      callbackUrl,
     });
+
+    const finalPayable = Number(qrData.payAmount || fallbackPayable) || fallbackPayable;
+    const finalUnique = Number(qrData.uniqueCode ?? uniqueCode) || 0;
+    const finalExpiresAt = qrData.expiresAt || defaultExpiresAtIso;
 
     await orderRef.set(
       {
+        uniqueCode: finalUnique,
+        payableAmount: finalPayable,
         qrisUrl: qrData.qrisUrl,
         qrisString: qrData.qrisString,
         gatewayRef: qrData.gatewayRef,
+        gatewayInvoiceId: qrData.gatewayInvoiceId,
+        gatewayError: qrData.gatewayError,
+        expiresAt: finalExpiresAt,
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
@@ -855,12 +982,17 @@ app.post("/api/orders", async (req, res) => {
         productName: prod.name || "Produk Digital",
         qty,
         amount,
-        payableAmount: amount,
+        uniqueCode: finalUnique,
+        payableAmount: finalPayable,
         customerName,
         customerContact,
         status: "PENDING",
         qrisUrl: qrData.qrisUrl,
         qrisString: qrData.qrisString,
+        gatewayRef: qrData.gatewayRef || orderRef.id,
+        gatewayInvoiceId: qrData.gatewayInvoiceId || orderRef.id,
+        gatewayError: qrData.gatewayError,
+        expiresAt: finalExpiresAt,
         deliveryResult: "",
       },
     });
@@ -875,15 +1007,17 @@ app.post("/api/orders/:id/verify", async (req, res) => {
       return res.status(503).json({ ok: false, error: "Database belum siap" });
     }
     const id = String(req.params.id || "").trim();
-    const snap = await db.collection("orders").doc(id).get();
+    const orderRef = db.collection("orders").doc(id);
+    const snap = await orderRef.get();
     if (!snap.exists) {
       return res.status(404).json({ ok: false, error: "Invoice tidak ditemukan" });
     }
-    const d = snap.data() || {};
+    const d = await syncExpiredOrderIfNeeded(orderRef, snap.data() || {});
     return res.status(200).json({
       ok: true,
       orderId: snap.id,
       status: d.status || "PENDING",
+      expiresAt: d.expiresAt || "",
     });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
@@ -906,7 +1040,7 @@ app.post("/api/orders/:id/cancel", async (req, res) => {
       return res.status(404).json({ ok: false, error: "Invoice tidak ditemukan" });
     }
 
-    const d = snap.data() || {};
+    const d = await syncExpiredOrderIfNeeded(orderRef, snap.data() || {});
     const currentStatus = String(d.status || "PENDING").toUpperCase();
     const isAlreadyDone = ["PAID", "SUCCESS", "SETTLED", "COMPLETED", "LUNAS"].includes(
       currentStatus
@@ -944,11 +1078,12 @@ app.get("/api/orders/:id", async (req, res) => {
       return res.status(404).json({ ok: false, error: "Transaksi tidak ditemukan" });
     }
     const id = String(req.params.id || "").trim();
-    const snap = await db.collection("orders").doc(id).get();
+    const orderRef = db.collection("orders").doc(id);
+    const snap = await orderRef.get();
     if (!snap.exists) {
       return res.status(404).json({ ok: false, error: "Transaksi tidak ditemukan" });
     }
-    const d = snap.data() || {};
+    const d = await syncExpiredOrderIfNeeded(orderRef, snap.data() || {});
     const isPaid = ["PAID", "SUCCESS", "SETTLED", "COMPLETED", "LUNAS"].includes(
       String(d.status || "").toUpperCase()
     );
@@ -969,12 +1104,17 @@ app.get("/api/orders/:id", async (req, res) => {
         productName: d.productName || "Produk Digital",
         qty: Number(d.qty || 1),
         amount: Number(d.amount || 0),
+        uniqueCode: Number(d.uniqueCode || 0),
         payableAmount: Number(d.payableAmount ?? d.amount ?? 0),
         customerName: d.customerName || "",
         customerContact: d.customerContact || "",
         status: d.status || "PENDING",
         qrisUrl: d.qrisUrl || "",
         qrisString: d.qrisString || "",
+        gatewayRef: d.gatewayRef || snap.id,
+        gatewayInvoiceId: d.gatewayInvoiceId || snap.id,
+        gatewayError: d.gatewayError || "",
+        expiresAt: d.expiresAt || "",
         deliveryResult: isPaid ? deliveryResult : "",
         createdAt: d.createdAt || "",
       },
