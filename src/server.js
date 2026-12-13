@@ -8,6 +8,7 @@ const cors = require("cors");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+app.locals.mountErrors = [];
 
 let db = null;
 let admin = null;
@@ -21,6 +22,10 @@ try {
   }
 } catch (err) {
   console.error("[Firebase Admin Init Error]", err.message || err);
+  app.locals.mountErrors.push({
+    target: "./lib/firebase-admin",
+    error: err.message || String(err),
+  });
 }
 
 app.use(cors());
@@ -53,7 +58,7 @@ app.use((req, res, next) => {
     try {
       req.body = JSON.parse(req.body);
     } catch {
-      // Biarkan string mentah bila bukan JSON valid
+      // Biarkan string mentah jika bukan JSON valid
     }
   }
   next();
@@ -131,6 +136,11 @@ function mountOptionalRoute(mountPath, modulePath, exportKey) {
     }
   } catch (err) {
     console.error(`[Route Mount Error] ${mountPath} (${modulePath}):`, err.message || err);
+    app.locals.mountErrors.push({
+      mountPath,
+      modulePath,
+      error: err.message || String(err),
+    });
   }
 }
 
@@ -148,6 +158,7 @@ app.get("/health", (_req, res) => {
     webhookSecretConfigured: Boolean(
       process.env.PAYQRIS_WEBHOOK_SECRET || process.env.WEBHOOK_SECRET
     ),
+    mountErrors: app.locals.mountErrors,
   });
 });
 
