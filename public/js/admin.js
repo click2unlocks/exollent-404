@@ -27,11 +27,18 @@ function showDashboard() {
   setLoginError('');
 }
 
+function authHeaders(extra = {}) {
+  return {
+    Authorization: `Bearer ${idToken}`,
+    ...extra,
+  };
+}
+
 async function fetchAdminSummary() {
   if (!idToken) return { ok: false, error: 'Sesi admin belum ada.' };
   try {
     const res = await fetch('/api/admin/summary', {
-      headers: { Authorization: `Bearer ${idToken}` },
+      headers: authHeaders(),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
@@ -39,12 +46,19 @@ async function fetchAdminSummary() {
     }
 
     const s = data.summary || {};
-    document.getElementById('admVisitors').textContent = Number(s.totalVisitors || 0).toLocaleString('id-ID');
-    document.getElementById('admProducts').textContent = Number(s.totalProducts || 0).toLocaleString('id-ID');
-    document.getElementById('admTx').textContent = Number(s.totalTransactions || 0).toLocaleString('id-ID');
-    document.getElementById('admPending').textContent = Number(s.pendingOrders || 0).toLocaleString('id-ID');
-    document.getElementById('admCompleted').textContent = Number(s.completedOrders || 0).toLocaleString('id-ID');
-    document.getElementById('admRevenue').textContent = formatRupiah(s.totalRevenue || 0);
+    const elVisitors = document.getElementById('admVisitors');
+    const elProducts = document.getElementById('admProducts');
+    const elTx = document.getElementById('admTx');
+    const elPending = document.getElementById('admPending');
+    const elCompleted = document.getElementById('admCompleted');
+    const elRevenue = document.getElementById('admRevenue');
+
+    if (elVisitors) elVisitors.textContent = Number(s.totalVisitors || 0).toLocaleString('id-ID');
+    if (elProducts) elProducts.textContent = Number(s.totalProducts || 0).toLocaleString('id-ID');
+    if (elTx) elTx.textContent = Number(s.totalTransactions || 0).toLocaleString('id-ID');
+    if (elPending) elPending.textContent = Number(s.pendingOrders || 0).toLocaleString('id-ID');
+    if (elCompleted) elCompleted.textContent = Number(s.completedOrders || 0).toLocaleString('id-ID');
+    if (elRevenue) elRevenue.textContent = formatRupiah(s.totalRevenue || 0);
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err.message || 'Gagal menghubungi server admin.' };
@@ -152,10 +166,7 @@ function bindOrdersListener() {
             try {
               const res = await fetch(`/api/admin/orders/${encodeURIComponent(btn.dataset.complete)}/status`, {
                 method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${idToken}`,
-                },
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ status: 'COMPLETED', deliveryResult: delivery }),
               });
               const data = await res.json();
@@ -180,15 +191,24 @@ function bindOrdersListener() {
 }
 
 async function loadStoreSettings() {
-  if (!ctx?.db || !ctx?.fs) return;
+  if (!idToken) return;
   try {
-    const snap = await ctx.fs.getDoc(ctx.fs.doc(ctx.db, 'settings', 'store'));
-    if (!snap.exists()) return;
-    const d = snap.data();
-    document.getElementById('setStoreName').value = d.storeName || '';
-    document.getElementById('setLogoUrl').value = d.logoUrl || '';
-    document.getElementById('setTagline').value = d.storeTagline || '';
-    document.getElementById('setAdminContact').value = d.adminContact || '';
+    const res = await fetch('/api/admin/settings', {
+      headers: authHeaders(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) return;
+
+    const d = data.settings || {};
+    const setStoreName = document.getElementById('setStoreName');
+    const setLogoUrl = document.getElementById('setLogoUrl');
+    const setTagline = document.getElementById('setTagline');
+    const setAdminContact = document.getElementById('setAdminContact');
+
+    if (setStoreName) setStoreName.value = d.storeName || '';
+    if (setLogoUrl) setLogoUrl.value = d.logoUrl || '';
+    if (setTagline) setTagline.value = d.storeTagline || '';
+    if (setAdminContact) setAdminContact.value = d.adminContact || '';
   } catch (err) {
     console.warn('[Load Settings Warning]', err.message || err);
   }
@@ -293,21 +313,23 @@ async function init() {
         fd.append('file', fileInput.files[0]);
         const upRes = await fetch('/api/admin/upload', {
           method: 'POST',
-          headers: { Authorization: `Bearer ${idToken}` },
+          headers: authHeaders(),
           body: fd,
         });
-        const upData = await upRes.json();
+        const upText = await upRes.text();
+        let upData = {};
+        try {
+          upData = JSON.parse(upText);
+        } catch {
+          throw new Error(`Respon upload tidak valid (${upRes.status})`);
+        }
         if (!upRes.ok || !upData.ok) {
           throw new Error(upData.error || 'Gagal upload gambar');
         }
         imageUrl = upData.url;
       }
 
-      if (!ctx?.db || !ctx?.fs) {
-        throw new Error('Koneksi Firestore client belum tersedia.');
-      }
-
-      await ctx.fs.addDoc(ctx.fs.collection(ctx.db, 'products'), {
+      const payload = {
         name: document.getElementById('prodName').value.trim(),
         price: Number(document.getElementById('prodPrice').value),
         category: document.getElementById('prodCategory').value.trim() || 'Digital',
@@ -315,13 +337,26 @@ async function init() {
         description: document.getElementById('prodDesc').value.trim(),
         deliveryContent: document.getElementById('prodDelivery').value.trim(),
         imageUrl,
-        active: true,
-        createdAt: ctx.fs.serverTimestamp(),
-        updatedAt: ctx.fs.serverTimestamp(),
+      };
+
+      const saveRes = await fetch('/api/admin/products', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload),
       });
+      const saveText = await saveRes.text();
+      let saveData = {};
+      try {
+        saveData = JSON.parse(saveText);
+      } catch {
+        throw new Error(`Respon simpan produk tidak valid (${saveRes.status})`);
+      }
+      if (!saveRes.ok || !saveData.ok) {
+        throw new Error(saveData.error || 'Gagal menyimpan produk');
+      }
 
       e.target.reset();
-      fetchAdminSummary();
+      await fetchAdminSummary();
       alert('Produk berhasil ditambahkan.');
     } catch (err) {
       alert('Gagal menyimpan produk: ' + (err.message || err));
@@ -335,24 +370,38 @@ async function init() {
 
   document.getElementById('settingsForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const saveBtn = e.target.querySelector('button[type="submit"]');
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Menyimpan...';
+    }
+
     try {
-      if (!ctx?.db || !ctx?.fs) {
-        throw new Error('Koneksi Firestore client belum tersedia.');
+      const payload = {
+        storeName: document.getElementById('setStoreName').value.trim(),
+        logoUrl: document.getElementById('setLogoUrl').value.trim(),
+        storeTagline: document.getElementById('setTagline').value.trim(),
+        adminContact: document.getElementById('setAdminContact').value.trim(),
+      };
+
+      const res = await fetch('/api/admin/settings', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Gagal menyimpan pengaturan');
       }
-      await ctx.fs.setDoc(
-        ctx.fs.doc(ctx.db, 'settings', 'store'),
-        {
-          storeName: document.getElementById('setStoreName').value.trim(),
-          logoUrl: document.getElementById('setLogoUrl').value.trim(),
-          storeTagline: document.getElementById('setTagline').value.trim(),
-          adminContact: document.getElementById('setAdminContact').value.trim(),
-          updatedAt: ctx.fs.serverTimestamp(),
-        },
-        { merge: true }
-      );
+
       alert('Pengaturan toko berhasil disimpan.');
     } catch (err) {
       alert('Gagal menyimpan pengaturan: ' + (err.message || err));
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Simpan Pengaturan';
+      }
     }
   });
 }
