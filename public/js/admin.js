@@ -1,10 +1,7 @@
-import { initFirebaseClient, formatRupiah } from './firebase-client.js';
+import { formatRupiah } from './firebase-client.js';
 
 const SESSION_KEY = 'lentzx_admin_token';
-
-let ctx = null;
 let idToken = sessionStorage.getItem(SESSION_KEY) || '';
-let listenersBound = false;
 
 function setLoginError(msg) {
   const errEl = document.getElementById('loginErr');
@@ -34,6 +31,14 @@ function authHeaders(extra = {}) {
   };
 }
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   const chunkSize = 0x8000;
@@ -57,9 +62,7 @@ async function fileToBase64Payload(file) {
         mimeType: file.type || 'application/octet-stream',
         base64: arrayBufferToBase64(buf),
       };
-    } catch (_err) {
-      // Lanjut coba FileReader sebagai fallback
-    }
+    } catch (_err) {}
   }
 
   return new Promise((resolve, reject) => {
@@ -143,128 +146,128 @@ async function fetchAdminSummary() {
   }
 }
 
-function bindProductsListener() {
-  if (!ctx?.db || !ctx?.fs) return;
+async function loadAdminProducts() {
+  const tbody = document.getElementById('adminProductsBody');
+  if (!tbody || !idToken) return;
   try {
-    const q = ctx.fs.query(ctx.fs.collection(ctx.db, 'products'), ctx.fs.orderBy('createdAt', 'desc'));
-    ctx.fs.onSnapshot(
-      q,
-      (snap) => {
-        const tbody = document.getElementById('adminProductsBody');
-        if (!tbody) return;
-        const rows = [];
-        snap.forEach((docSnap) => {
-          const p = docSnap.data();
-          rows.push(`
-            <tr>
-              <td><strong>${p.name}</strong><br><small style="color:var(--text-muted)">${docSnap.id}</small></td>
-              <td>${p.category || '-'}</td>
-              <td>${formatRupiah(p.price)}</td>
-              <td>${p.stock ?? 0}</td>
-              <td>${p.active === false ? 'Nonaktif' : 'Aktif'}</td>
-              <td style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;" data-toggle="${docSnap.id}" data-active="${p.active !== false}">
-                  ${p.active === false ? 'Aktifkan' : 'Nonaktifkan'}
-                </button>
-                <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;border-color:var(--danger);color:var(--danger);" data-del="${docSnap.id}">
-                  Hapus
-                </button>
-              </td>
-            </tr>
-          `);
-        });
-        tbody.innerHTML = rows.join('') || '<tr><td colspan="6">Belum ada produk.</td></tr>';
+    const res = await fetch('/api/admin/products', {
+      headers: authHeaders(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) return;
 
-        tbody.querySelectorAll('[data-toggle]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            try {
-              const isActive = btn.dataset.active === 'true';
-              await ctx.fs.updateDoc(ctx.fs.doc(ctx.db, 'products', btn.dataset.toggle), {
-                active: !isActive,
-                updatedAt: ctx.fs.serverTimestamp(),
-              });
-            } catch (err) {
-              alert('Gagal mengubah status produk: ' + err.message);
-            }
-          });
-        });
+    const list = Array.isArray(data.products) ? data.products : [];
+    const rows = list.map((p) => `
+      <tr>
+        <td><strong>${escapeHtml(p.name)}</strong><br><small style="color:var(--text-muted)">${escapeHtml(p.id)}</small></td>
+        <td>${escapeHtml(p.category || '-')}</td>
+        <td>${formatRupiah(p.price || 0)}</td>
+        <td>${Number(p.stock ?? 0)}</td>
+        <td>${p.active === false ? 'Nonaktif' : 'Aktif'}</td>
+        <td style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;" data-toggle="${escapeHtml(p.id)}" data-active="${p.active !== false}">
+            ${p.active === false ? 'Aktifkan' : 'Nonaktifkan'}
+          </button>
+          <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;border-color:var(--danger);color:var(--danger);" data-del="${escapeHtml(p.id)}">
+            Hapus
+          </button>
+        </td>
+      </tr>
+    `);
 
-        tbody.querySelectorAll('[data-del]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            if (!confirm('Hapus produk ini permanen?')) return;
-            try {
-              await ctx.fs.deleteDoc(ctx.fs.doc(ctx.db, 'products', btn.dataset.del));
-              fetchAdminSummary();
-            } catch (err) {
-              alert('Gagal menghapus produk: ' + err.message);
-            }
+    tbody.innerHTML = rows.join('') || '<tr><td colspan="6">Belum ada produk.</td></tr>';
+
+    tbody.querySelectorAll('[data-toggle]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const isActive = btn.dataset.active === 'true';
+        try {
+          const r = await fetch(`/api/admin/products/${encodeURIComponent(btn.dataset.toggle)}`, {
+            method: 'PATCH',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ active: !isActive }),
           });
-        });
-      },
-      (err) => {
-        console.warn('[Products Snapshot Warning]', err.message || err);
-      }
-    );
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok || !d.ok) throw new Error(d.error || 'Gagal update status');
+          await loadAdminProducts();
+          await fetchAdminSummary();
+        } catch (err) {
+          alert('Gagal mengubah status produk: ' + err.message);
+        }
+      });
+    });
+
+    tbody.querySelectorAll('[data-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('Hapus produk ini permanen?')) return;
+        try {
+          const r = await fetch(`/api/admin/products/${encodeURIComponent(btn.dataset.del)}`, {
+            method: 'DELETE',
+            headers: authHeaders(),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok || !d.ok) throw new Error(d.error || 'Gagal hapus produk');
+          await loadAdminProducts();
+          await fetchAdminSummary();
+        } catch (err) {
+          alert('Gagal menghapus produk: ' + err.message);
+        }
+      });
+    });
   } catch (err) {
-    console.warn('[Bind Products Warning]', err.message || err);
+    console.warn('[Load Admin Products Warning]', err.message || err);
   }
 }
 
-function bindOrdersListener() {
-  if (!ctx?.db || !ctx?.fs) return;
+async function loadAdminOrders() {
+  const tbody = document.getElementById('adminOrdersBody');
+  if (!tbody || !idToken) return;
   try {
-    const q = ctx.fs.query(ctx.fs.collection(ctx.db, 'orders'), ctx.fs.orderBy('createdAt', 'desc'));
-    ctx.fs.onSnapshot(
-      q,
-      (snap) => {
-        const tbody = document.getElementById('adminOrdersBody');
-        if (!tbody) return;
-        const rows = [];
-        snap.forEach((docSnap) => {
-          const o = docSnap.data();
-          rows.push(`
-            <tr>
-              <td><code>${docSnap.id}</code><br><small style="color:var(--text-muted)">${o.customerName || '-'} (${o.customerContact || '-'})</small></td>
-              <td>${o.productName || '-'}</td>
-              <td>${formatRupiah(o.amount || 0)}</td>
-              <td><span class="status-pill status-${o.status}">${o.status || '-'}</span></td>
-              <td>
-                <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;" data-complete="${docSnap.id}">
-                  Tandai Selesai
-                </button>
-              </td>
-            </tr>
-          `);
-        });
-        tbody.innerHTML = rows.join('') || '<tr><td colspan="5">Belum ada transaksi.</td></tr>';
+    const res = await fetch('/api/admin/orders', {
+      headers: authHeaders(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) return;
 
-        tbody.querySelectorAll('[data-complete]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            const delivery = prompt('Masukkan data/link produk untuk pembeli (opsional):') || '';
-            try {
-              const res = await fetch(`/api/admin/orders/${encodeURIComponent(btn.dataset.complete)}/status`, {
-                method: 'POST',
-                headers: authHeaders({ 'Content-Type': 'application/json' }),
-                body: JSON.stringify({ status: 'COMPLETED', deliveryResult: delivery }),
-              });
-              const data = await res.json();
-              if (!res.ok || !data.ok) {
-                alert(data.error || 'Gagal memperbarui status order.');
-                return;
-              }
-              fetchAdminSummary();
-            } catch (err) {
-              alert('Error jaringan saat update order: ' + err.message);
-            }
+    const list = Array.isArray(data.orders) ? data.orders : [];
+    const rows = list.map((o) => `
+      <tr>
+        <td><code>${escapeHtml(o.id)}</code><br><small style="color:var(--text-muted)">${escapeHtml(o.customerName || '-')} (${escapeHtml(o.customerContact || '-')})</small></td>
+        <td>${escapeHtml(o.productName || '-')}</td>
+        <td>${formatRupiah(o.amount || 0)}</td>
+        <td><span class="status-pill status-${escapeHtml(o.status)}">${escapeHtml(o.status || '-')}</span></td>
+        <td>
+          <button class="btn-outline" style="padding:5px 10px;font-size:0.76rem;" data-complete="${escapeHtml(o.id)}">
+            Tandai Selesai
+          </button>
+        </td>
+      </tr>
+    `);
+
+    tbody.innerHTML = rows.join('') || '<tr><td colspan="5">Belum ada transaksi.</td></tr>';
+
+    tbody.querySelectorAll('[data-complete]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const delivery = prompt('Masukkan data/link produk untuk pembeli (opsional):') || '';
+        try {
+          const res = await fetch(`/api/admin/orders/${encodeURIComponent(btn.dataset.complete)}/status`, {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ status: 'COMPLETED', deliveryResult: delivery }),
           });
-        });
-      },
-      (err) => {
-        console.warn('[Orders Snapshot Warning]', err.message || err);
-      }
-    );
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            alert(data.error || 'Gagal memperbarui status order.');
+            return;
+          }
+          await loadAdminOrders();
+          await fetchAdminSummary();
+        } catch (err) {
+          alert('Error jaringan saat update order: ' + err.message);
+        }
+      });
+    });
   } catch (err) {
-    console.warn('[Bind Orders Warning]', err.message || err);
+    console.warn('[Load Admin Orders Warning]', err.message || err);
   }
 }
 
@@ -302,24 +305,17 @@ async function enterDashboard() {
   }
 
   showDashboard();
-  loadStoreSettings();
-  if (!listenersBound) {
-    listenersBound = true;
-    bindProductsListener();
-    bindOrdersListener();
-  }
+  await Promise.all([
+    loadStoreSettings(),
+    loadAdminProducts(),
+    loadAdminOrders(),
+  ]);
   return true;
 }
 
 async function init() {
   const loginForm = document.getElementById('adminLoginForm');
   const submitBtn = loginForm?.querySelector('button[type="submit"]');
-
-  try {
-    ctx = await initFirebaseClient();
-  } catch (err) {
-    console.warn('[Init Firebase Client Warning]', err.message || err);
-  }
 
   if (idToken) {
     await enterDashboard();
@@ -363,14 +359,9 @@ async function init() {
     }
   });
 
-  document.getElementById('btnLogout')?.addEventListener('click', async () => {
+  document.getElementById('btnLogout')?.addEventListener('click', () => {
     idToken = '';
     sessionStorage.removeItem(SESSION_KEY);
-    if (ctx?.auth && ctx?.authFns?.signOut) {
-      try {
-        await ctx.authFns.signOut(ctx.auth);
-      } catch (_e) {}
-    }
     showLogin('');
   });
 
@@ -443,7 +434,7 @@ async function init() {
       }
 
       e.target.reset();
-      await fetchAdminSummary();
+      await Promise.all([fetchAdminSummary(), loadAdminProducts()]);
       alert('Produk berhasil ditambahkan.');
     } catch (err) {
       alert('Gagal menyimpan produk: ' + (err.message || err));
