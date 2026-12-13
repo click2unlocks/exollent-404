@@ -316,6 +316,85 @@ function extractMultipartFile(rawBuf, contentType) {
   return { error: "Field file tidak ditemukan" };
 }
 
+async function requestPayQrisInvoice({
+  orderId,
+  amount,
+  customerName,
+  customerContact,
+  productName,
+}) {
+  const apiKey = String(process.env.PAYQRIS_API_KEY || "").trim();
+  const baseUrl = String(process.env.PAYQRIS_API_URL || "https://payqris.id")
+    .trim()
+    .replace(/\/+$/, "");
+  const fallbackQrisUrl = String(process.env.PAYQRIS_STATIC_QR_URL || "").trim();
+  const fallbackQrisString = String(process.env.PAYQRIS_STATIC_QRIS || "").trim();
+
+  if (!apiKey) {
+    return {
+      qrisUrl: fallbackQrisUrl,
+      qrisString: fallbackQrisString,
+      gatewayRef: "",
+    };
+  }
+
+  const endpoints = [
+    `${baseUrl}/api/create-transaction`,
+    `${baseUrl}/api/payment/create`,
+    `${baseUrl}/api/qris/create`,
+  ];
+
+  for (const endpoint of endpoints) {
+    try {
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          "x-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          reference_id: orderId,
+          order_id: orderId,
+          amount: Number(amount),
+          customer_name: customerName,
+          customer_contact: customerContact,
+          product_name: productName,
+        }),
+      });
+
+      const raw = await resp.text();
+      let json = {};
+      try {
+        json = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+
+      const d = json.data && typeof json.data === "object" ? json.data : json;
+      const qrisUrl = String(
+        d.qris_url || d.qr_url || d.image_url || d.payment_url || fallbackQrisUrl
+      ).trim();
+      const qrisString = String(
+        d.qris_string || d.qr_string || d.qr_content || d.payload || fallbackQrisString
+      ).trim();
+      const gatewayRef = String(
+        d.trx_id || d.transaction_id || d.reference_id || d.id || ""
+      ).trim();
+
+      if (resp.ok && (qrisUrl || qrisString || gatewayRef)) {
+        return { qrisUrl, qrisString, gatewayRef };
+      }
+    } catch (_err) {}
+  }
+
+  return {
+    qrisUrl: fallbackQrisUrl,
+    qrisString: fallbackQrisString,
+    gatewayRef: "",
+  };
+}
+
 app.post("/api/admin/login", async (req, res) => {
   try {
     const email = String(req.body?.email || "").trim().toLowerCase();
@@ -658,9 +737,30 @@ app.post("/api/orders/create", async (req, res) => {
       amount,
       payableAmount: amount,
       status: "PENDING",
+      qrisUrl: "",
+      qrisString: "",
+      gatewayRef: "",
       createdAt: nowIso,
       updatedAt: nowIso,
     });
+
+    const qrData = await requestPayQrisInvoice({
+      orderId: orderRef.id,
+      amount,
+      customerName,
+      customerContact,
+      productName: prod.name || "Produk Digital",
+    });
+
+    await orderRef.set(
+      {
+        qrisUrl: qrData.qrisUrl,
+        qrisString: qrData.qrisString,
+        gatewayRef: qrData.gatewayRef,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
 
     const orderObj = {
       id: orderRef.id,
@@ -672,8 +772,8 @@ app.post("/api/orders/create", async (req, res) => {
       amount,
       payableAmount: amount,
       status: "PENDING",
-      qrisUrl: "",
-      qrisString: "",
+      qrisUrl: qrData.qrisUrl,
+      qrisString: qrData.qrisString,
       deliveryResult: "",
     };
 
@@ -721,9 +821,30 @@ app.post("/api/orders", async (req, res) => {
       customerName,
       customerContact,
       status: "PENDING",
+      qrisUrl: "",
+      qrisString: "",
+      gatewayRef: "",
       createdAt: nowIso,
       updatedAt: nowIso,
     });
+
+    const qrData = await requestPayQrisInvoice({
+      orderId: orderRef.id,
+      amount,
+      customerName,
+      customerContact,
+      productName: prod.name || "Produk Digital",
+    });
+
+    await orderRef.set(
+      {
+        qrisUrl: qrData.qrisUrl,
+        qrisString: qrData.qrisString,
+        gatewayRef: qrData.gatewayRef,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
 
     return res.status(200).json({
       ok: true,
@@ -738,6 +859,8 @@ app.post("/api/orders", async (req, res) => {
         customerName,
         customerContact,
         status: "PENDING",
+        qrisUrl: qrData.qrisUrl,
+        qrisString: qrData.qrisString,
         deliveryResult: "",
       },
     });
@@ -761,6 +884,54 @@ app.post("/api/orders/:id/verify", async (req, res) => {
       ok: true,
       orderId: snap.id,
       status: d.status || "PENDING",
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post("/api/orders/:id/cancel", async (req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({ ok: false, error: "Database belum siap" });
+    }
+    const id = String(req.params.id || "").trim();
+    if (!id) {
+      return res.status(400).json({ ok: false, error: "ID invoice wajib diisi" });
+    }
+
+    const orderRef = db.collection("orders").doc(id);
+    const snap = await orderRef.get();
+    if (!snap.exists) {
+      return res.status(404).json({ ok: false, error: "Invoice tidak ditemukan" });
+    }
+
+    const d = snap.data() || {};
+    const currentStatus = String(d.status || "PENDING").toUpperCase();
+    const isAlreadyDone = ["PAID", "SUCCESS", "SETTLED", "COMPLETED", "LUNAS"].includes(
+      currentStatus
+    );
+
+    if (isAlreadyDone) {
+      return res.status(400).json({
+        ok: false,
+        error: "Pesanan yang sudah dibayar tidak dapat dibatalkan",
+      });
+    }
+
+    await orderRef.set(
+      {
+        status: "CANCELLED",
+        cancelledAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+
+    return res.status(200).json({
+      ok: true,
+      orderId: snap.id,
+      status: "CANCELLED",
     });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
