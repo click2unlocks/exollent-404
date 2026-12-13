@@ -126,22 +126,76 @@ function verifyAdminToken(token) {
   }
 }
 
-function requireAdminAuth(req, res, next) {
+async function requireAdminAuth(req, res, next) {
   const authHeader = req.headers.authorization || "";
   const bearerToken = authHeader.startsWith("Bearer ")
     ? authHeader.slice(7).trim()
     : "";
   const token = bearerToken || String(req.headers["x-admin-token"] || "").trim();
 
-  const session = verifyAdminToken(token);
-  if (!session) {
+  if (!token) {
     return res.status(401).json({
       ok: false,
-      error: "Sesi admin tidak valid atau sudah kedaluwarsa",
+      error: "Sesi admin tidak ditemukan",
     });
   }
-  req.adminSession = session;
-  next();
+
+  const hmacSession = verifyAdminToken(token);
+  if (hmacSession) {
+    req.adminSession = hmacSession;
+    return next();
+  }
+
+  if (admin && typeof admin.auth === "function") {
+    try {
+      const decoded = await admin.auth().verifyIdToken(token);
+      const email = String(decoded.email || "").trim().toLowerCase();
+      const configuredEmail = String(process.env.ADMIN_EMAIL || "")
+        .trim()
+        .toLowerCase();
+
+      let isAdmin = Boolean(decoded.admin === true || decoded.role === "admin");
+
+      if (!isAdmin && configuredEmail && email === configuredEmail) {
+        isAdmin = true;
+      }
+
+      if (!isAdmin && db) {
+        const uidSnap = await db.collection("users").doc(decoded.uid).get();
+        if (uidSnap.exists && uidSnap.data()?.role === "admin") {
+          isAdmin = true;
+        }
+      }
+
+      if (!isAdmin && db && email) {
+        const emailSnap = await db.collection("admins").doc(email).get();
+        if (emailSnap.exists && emailSnap.data()?.active !== false) {
+          isAdmin = true;
+        }
+      }
+
+      if (!isAdmin) {
+        return res.status(403).json({
+          ok: false,
+          error: "Akun ini tidak memiliki hak akses admin",
+        });
+      }
+
+      req.adminSession = {
+        role: "admin",
+        uid: decoded.uid,
+        email: email || "admin@lentzxshop",
+      };
+      return next();
+    } catch (_err) {
+      // Lanjut ke penolakan di bawah jika bukan ID token valid
+    }
+  }
+
+  return res.status(401).json({
+    ok: false,
+    error: "Sesi admin tidak valid atau sudah kedaluwarsa",
+  });
 }
 
 function getSignatureHeader(req) {
@@ -255,6 +309,57 @@ app.get("/api/admin/session", requireAdminAuth, (req, res) => {
   });
 });
 
+app.get("/api/admin/summary", requireAdminAuth, async (_req, res) => {
+  try {
+    if (!db) {
+      return res.status(503).json({
+        ok: false,
+        error: "Firebase Admin / Firestore belum siap",
+      });
+    }
+
+    const [visitorsSnap, productsSnap, ordersSnap] = await Promise.all([
+      db.collection("visitors").doc("global").get(),
+      db.collection("products").get(),
+      db.collection("orders").get(),
+    ]);
+
+    let pendingOrders = 0;
+    let completedOrders = 0;
+    let totalRevenue = 0;
+
+    ordersSnap.forEach((doc) => {
+      const data = doc.data() || {};
+      const st = String(data.status || "").toUpperCase();
+      if (st === "PENDING" || st === "UNPAID" || st === "WAITING_PAYMENT") {
+        pendingOrders += 1;
+      }
+      if (st === "COMPLETED" || st === "PAID" || st === "SETTLED" || st === "LUNAS") {
+        completedOrders += 1;
+        totalRevenue += Number(data.amount ?? data.paidAmount ?? data.price ?? 0) || 0;
+      }
+    });
+
+    return res.status(200).json({
+      ok: true,
+      summary: {
+        totalVisitors: visitorsSnap.exists ? Number(visitorsSnap.data()?.count || 0) : 0,
+        totalProducts: productsSnap.size,
+        totalTransactions: ordersSnap.size,
+        pendingOrders,
+        completedOrders,
+        totalRevenue,
+      },
+    });
+  } catch (err) {
+    console.error("[Admin Summary Error]", err);
+    return res.status(500).json({
+      ok: false,
+      error: err.message || "Gagal memuat ringkasan admin",
+    });
+  }
+});
+
 app.get("/api/admin/orders", requireAdminAuth, async (req, res) => {
   try {
     if (!db) {
@@ -275,7 +380,7 @@ app.get("/api/admin/orders", requireAdminAuth, async (req, res) => {
   }
 });
 
-app.patch("/api/admin/orders/:id/status", requireAdminAuth, async (req, res) => {
+async function handleUpdateOrderStatus(req, res) {
   try {
     if (!db) {
       return res.status(503).json({
@@ -285,6 +390,9 @@ app.patch("/api/admin/orders/:id/status", requireAdminAuth, async (req, res) => 
     }
     const orderId = String(req.params.id || "").trim();
     const nextStatus = String(req.body?.status || "").trim().toUpperCase();
+    const deliveryResult =
+      req.body?.deliveryResult !== undefined ? String(req.body.deliveryResult) : undefined;
+
     if (!orderId || !nextStatus) {
       return res.status(400).json({
         ok: false,
@@ -292,14 +400,16 @@ app.patch("/api/admin/orders/:id/status", requireAdminAuth, async (req, res) => 
       });
     }
 
-    await db.collection("orders").doc(orderId).set(
-      {
-        status: nextStatus,
-        updatedAt: new Date().toISOString(),
-        updatedBy: req.adminSession.email,
-      },
-      { merge: true }
-    );
+    const updatePayload = {
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+      updatedBy: req.adminSession?.email || "admin",
+    };
+    if (deliveryResult !== undefined) {
+      updatePayload.deliveryResult = deliveryResult;
+    }
+
+    await db.collection("orders").doc(orderId).set(updatePayload, { merge: true });
 
     return res.status(200).json({
       ok: true,
@@ -309,7 +419,10 @@ app.patch("/api/admin/orders/:id/status", requireAdminAuth, async (req, res) => 
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
-});
+}
+
+app.patch("/api/admin/orders/:id/status", requireAdminAuth, handleUpdateOrderStatus);
+app.post("/api/admin/orders/:id/status", requireAdminAuth, handleUpdateOrderStatus);
 
 // Endpoint Webhook PayQRIS langsung di server.js agar selalu terbundel di Vercel
 app.get("/api/webhook/payqris", (_req, res) => {
