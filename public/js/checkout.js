@@ -1,17 +1,47 @@
 import { initFirebaseClient, ensureUserSession, formatRupiah } from './firebase-client.js';
 
 const params = new URLSearchParams(window.location.search);
-const productId = params.get('productId');
-const orderId = params.get('orderId');
+const productId = (params.get('productId') || '').trim();
+const orderId = (params.get('orderId') || '').trim();
 
 let pollTimer = null;
 
+function escapeText(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function syncCheckoutStoreSettings() {
+  try {
+    const res = await fetch('/api/store-settings');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok || !data.settings) return;
+    const s = data.settings;
+    if (s.storeName) {
+      document.querySelectorAll('[data-store-name]').forEach((el) => {
+        el.textContent = s.storeName;
+      });
+    }
+    if (s.logoUrl) {
+      const logoBox = document.getElementById('storeLogoBox');
+      if (logoBox) {
+        logoBox.innerHTML = `<img src="${escapeText(s.logoUrl)}" alt="Logo" />`;
+      }
+    }
+  } catch (_e) {}
+}
+
 function renderOrderInvoice(order) {
   const container = document.getElementById('checkoutContainer');
+  if (!container) return;
+
   const isDone = order.status === 'PAID' || order.status === 'COMPLETED';
 
   const qrContent = order.qrisUrl
-    ? `<img src="${order.qrisUrl}" alt="QRIS Pembayaran" />`
+    ? `<img src="${escapeText(order.qrisUrl)}" alt="QRIS Pembayaran" />`
     : order.qrisString
     ? `<img src="https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(order.qrisString)}" alt="QRIS Pembayaran" />`
     : `<p style="color:#111;font-size:0.85rem;">Gunakan tombol bayar atau cek status pembayaran.</p>`;
@@ -21,26 +51,26 @@ function renderOrderInvoice(order) {
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
         <div>
           <span style="font-size:0.78rem;color:var(--text-muted);">KODE INVOICE</span>
-          <h2 style="font-size:1.15rem;color:var(--neon-blue);">${order.id}</h2>
+          <h2 style="font-size:1.15rem;color:var(--neon-blue);">${escapeText(order.id)}</h2>
         </div>
-        <span class="status-pill status-${order.status}">${order.status}</span>
+        <span class="status-pill status-${escapeText(order.status)}">${escapeText(order.status)}</span>
       </div>
 
-      <p style="margin-bottom:6px;"><strong>Produk:</strong> ${order.productName}</p>
-      <p style="margin-bottom:6px;"><strong>Pembeli:</strong> ${order.customerName} (${order.customerContact})</p>
+      <p style="margin-bottom:6px;"><strong>Produk:</strong> ${escapeText(order.productName)}</p>
+      <p style="margin-bottom:6px;"><strong>Pembeli:</strong> ${escapeText(order.customerName)} (${escapeText(order.customerContact)})</p>
       <p style="margin-bottom:14px;"><strong>Nominal Pembayaran:</strong> <span style="color:var(--neon-blue);font-weight:800;">${formatRupiah(order.payableAmount || order.amount)}</span></p>
 
       ${
         isDone
           ? `
         <div class="panel" style="background:rgba(16,185,129,0.12);border-color:rgba(16,185,129,0.4);">
-          <h3 style="color:var(--success);margin-bottom:8px;">✅ Pembayaran Diterima (${order.status})</h3>
+          <h3 style="color:var(--success);margin-bottom:8px;">✅ Pembayaran Diterima (${escapeText(order.status)})</h3>
           <p style="font-size:0.9rem;margin-bottom:10px;">Terima kasih! Pesanan kamu telah terverifikasi secara otomatis.</p>
           ${
             order.deliveryResult
               ? `<div style="background:var(--bg-main);padding:12px;border-radius:12px;border:1px solid var(--border-neon);word-break:break-all;">
                   <strong style="display:block;font-size:0.8rem;color:var(--neon-blue);margin-bottom:4px;">DATA / AKSES PRODUK:</strong>
-                  <span>${order.deliveryResult}</span>
+                  <span>${escapeText(order.deliveryResult)}</span>
                 </div>`
               : `<p style="font-size:0.85rem;color:var(--text-muted);">Admin sedang menyiapkan pengiriman detail pesanan ke kontak kamu.</p>`
           }
@@ -72,7 +102,7 @@ async function verifyPayment(id) {
   if (feedback) feedback.textContent = 'Memeriksa status ke PayQris.id...';
   try {
     const res = await fetch(`/api/orders/${encodeURIComponent(id)}/verify`, { method: 'POST' });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (data.status === 'PAID' || data.status === 'COMPLETED') {
       clearInterval(pollTimer);
       await loadExistingOrder(id);
@@ -85,34 +115,50 @@ async function verifyPayment(id) {
 }
 
 async function loadExistingOrder(id) {
-  const res = await fetch(`/api/orders/${encodeURIComponent(id)}`);
-  const data = await res.json();
-  if (!data.ok) {
-    document.getElementById('checkoutContainer').innerHTML = `<div class="empty-state">${data.error || 'Invoice tidak ditemukan.'}</div>`;
-    return;
-  }
-  renderOrderInvoice(data.order);
+  const container = document.getElementById('checkoutContainer');
+  if (!container) return;
 
-  if (data.order.status === 'PENDING') {
-    clearInterval(pollTimer);
-    pollTimer = setInterval(() => verifyPayment(id), 8000);
+  try {
+    const res = await fetch(`/api/orders/${encodeURIComponent(id)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok || !data.order) {
+      container.innerHTML = `<div class="empty-state">${escapeText(data.error || 'Invoice tidak ditemukan.')}</div>`;
+      return;
+    }
+    renderOrderInvoice(data.order);
+
+    if (data.order.status === 'PENDING') {
+      clearInterval(pollTimer);
+      pollTimer = setInterval(() => verifyPayment(id), 8000);
+    }
+  } catch (err) {
+    container.innerHTML = `<div class="empty-state">${escapeText(err.message || 'Gagal memuat invoice.')}</div>`;
   }
 }
 
-async function loadProductCheckout(ctx, user, prodId) {
-  const snap = await ctx.fs.getDoc(ctx.fs.doc(ctx.db, 'products', prodId));
+async function loadProductCheckout(_ctx, user, prodId) {
   const container = document.getElementById('checkoutContainer');
-  if (!snap.exists()) {
+  if (!container) return;
+
+  let product = null;
+  try {
+    const res = await fetch(`/api/products/${encodeURIComponent(prodId)}`);
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok && data.product) {
+      product = data.product;
+    }
+  } catch (_e) {}
+
+  if (!product) {
     container.innerHTML = `<div class="empty-state">Produk tidak ditemukan.</div>`;
     return;
   }
 
-  const product = { id: snap.id, ...snap.data() };
   container.innerHTML = `
     <div class="panel">
-      <span class="product-cat" style="position:static;display:inline-block;margin-bottom:10px;">${product.category || 'Digital'}</span>
-      <h2 style="font-size:1.35rem;margin-bottom:8px;">${product.name}</h2>
-      <p style="color:var(--text-muted);font-size:0.92rem;line-height:1.55;margin-bottom:14px;">${product.description || ''}</p>
+      <span class="product-cat" style="position:static;display:inline-block;margin-bottom:10px;">${escapeText(product.category || 'Digital')}</span>
+      <h2 style="font-size:1.35rem;margin-bottom:8px;">${escapeText(product.name)}</h2>
+      <p style="color:var(--text-muted);font-size:0.92rem;line-height:1.55;margin-bottom:14px;">${escapeText(product.description || '')}</p>
       <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-radius:12px;background:var(--bg-navy);border:1px solid var(--border-neon);">
         <span>Harga Produk</span>
         <strong style="color:var(--neon-blue);font-size:1.2rem;">${formatRupiah(product.price)}</strong>
@@ -158,15 +204,18 @@ async function loadProductCheckout(ctx, user, prodId) {
           customerNote: document.getElementById('customerNote').value,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.order) {
         throw new Error(data.error || 'Gagal memproses pesanan.');
       }
 
       const nextUrl = `/checkout.html?orderId=${encodeURIComponent(data.order.id)}`;
       window.history.replaceState({}, '', nextUrl);
       renderOrderInvoice(data.order);
-      pollTimer = setInterval(() => verifyPayment(data.order.id), 8000);
+      if (data.order.status === 'PENDING') {
+        clearInterval(pollTimer);
+        pollTimer = setInterval(() => verifyPayment(data.order.id), 8000);
+      }
     } catch (err) {
       errEl.textContent = err.message;
       btn.disabled = false;
@@ -176,20 +225,28 @@ async function loadProductCheckout(ctx, user, prodId) {
 }
 
 async function init() {
-  const ctx = await initFirebaseClient();
-  const user = await ensureUserSession();
+  await syncCheckoutStoreSettings();
+  let ctx = null;
+  let user = null;
+  try {
+    ctx = await initFirebaseClient();
+    user = await ensureUserSession();
+  } catch (_e) {}
 
   if (orderId) {
     await loadExistingOrder(orderId);
   } else if (productId) {
     await loadProductCheckout(ctx, user, productId);
   } else {
-    document.getElementById('checkoutContainer').innerHTML = `
-      <div class="empty-state">
-        <p style="margin-bottom:14px;">Belum ada produk atau invoice yang dipilih.</p>
-        <a href="/#produk" class="btn-neon">Pilih Produk Sekarang</a>
-      </div>
-    `;
+    const container = document.getElementById('checkoutContainer');
+    if (container) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <p style="margin-bottom:14px;">Belum ada produk atau invoice yang dipilih.</p>
+          <a href="/#produk" class="btn-neon">Pilih Produk Sekarang</a>
+        </div>
+      `;
+    }
   }
 }
 
