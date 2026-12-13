@@ -34,11 +34,42 @@ function authHeaders(extra = {}) {
   };
 }
 
-function fileToBase64Payload(file) {
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function fileToBase64Payload(file) {
+  if (!file) {
+    throw new Error('File tidak ditemukan');
+  }
+
+  if (typeof file.arrayBuffer === 'function') {
+    try {
+      const buf = await file.arrayBuffer();
+      return {
+        fileName: file.name || 'upload.bin',
+        mimeType: file.type || 'application/octet-stream',
+        base64: arrayBufferToBase64(buf),
+      };
+    } catch (_err) {
+      // Lanjut coba FileReader sebagai fallback
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const result = String(reader.result || '');
+      if (!result) {
+        reject(new Error('Isi file kosong atau tidak dapat diakses oleh browser'));
+        return;
+      }
       const base64 = result.includes(',') ? result.split(',')[1] : result;
       resolve({
         fileName: file.name || 'upload.bin',
@@ -46,7 +77,13 @@ function fileToBase64Payload(file) {
         base64,
       });
     };
-    reader.onerror = () => reject(new Error('Gagal membaca file'));
+    reader.onerror = () => {
+      reject(
+        new Error(
+          `Browser gagal membaca "${file.name || 'file'}". Coba pilih file dari penyimpanan internal/Download atau gunakan link URL.`
+        )
+      );
+    };
     reader.readAsDataURL(file);
   });
 }
